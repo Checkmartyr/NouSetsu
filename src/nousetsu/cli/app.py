@@ -142,8 +142,14 @@ def cmd_batch(args: argparse.Namespace) -> None:
             output_dir=output_path,
             limit=args.limit,
             force_retranslate=args.force,
-            chapter_filter=getattr(args, "chapter", None)
+            chapter_filter=getattr(args, "chapter", None),
+            ignore_order_warning=getattr(args, "ignore_order_warning", False),
         )
+    except Exception as err:
+        from nousetsu.models.exceptions import ChapterOrderAnomalyError
+        if isinstance(err, ChapterOrderAnomalyError):
+            sys.exit(2)
+        raise
     finally:
         try:
             signal.signal(signal.SIGINT, prev_handler)
@@ -746,6 +752,63 @@ def cmd_realign_chapters(args: argparse.Namespace) -> None:
     console.print(Panel(tree, subtitle=status_note, border_style="green", padding=(1, 2)))
 
 
+def cmd_repair_order(args: argparse.Namespace) -> None:
+    """Reverse chapter ordering (0001..NNNN -> NNNN..0001) to repair a reversed scrape."""
+    from rich.panel import Panel
+    from rich.tree import Tree
+    from nousetsu.storage.repair import reverse_project_folder
+    from nousetsu.utils.chapter_order import audit_chapter_order
+    from nousetsu.batch.scanner import ChapterScanner
+
+    project_dir = getattr(args, "project_dir", None)
+    repo = NovelRepository(project_dir) if project_dir else NovelRepository()
+    folder = getattr(args, "folder", "raw_chapters") or "raw_chapters"
+    mode = getattr(args, "mode", "reindex") or "reindex"
+    dry_run = getattr(args, "dry_run", False)
+
+    # Show pre-flight order audit before applying
+    scanner = ChapterScanner(repo)
+    pre_tasks = scanner.scan_project(folder=folder)
+    pre_audit = audit_chapter_order([t.source_file.stem for t in pre_tasks])
+
+    action_label = "[yellow]Dry Run Preview[/]" if dry_run else f"[bold green]Reversing Chapter Order (mode={mode})[/]"
+    console.print(f"\n[bold cyan]🐾 Repair Order:[/] {action_label} for folder [bold]{folder}[/]")
+    if pre_audit.is_suspected_reversed:
+        console.print(f"[yellow]Pre-flight audit confirmed reverse order:[/] {pre_audit.format_warning()}")
+    else:
+        console.print("[dim]Note: Pre-flight audit did not flag reverse order automatically; proceeding as requested.[/]")
+
+    try:
+        report = reverse_project_folder(repo, folder=folder, mode=mode, dry_run=dry_run)
+    except Exception as e:
+        console.print(f"[bold red]Repair-order failed:[/] {e}")
+        sys.exit(1)
+
+    tree = Tree(f"[bold cyan]📂 Folder: {report.folder}[/] ({report.total_chapters} chapters, mode={report.mode})")
+    if report.backup_path:
+        tree.add(f"[dim]Safety Backup:[/] {report.backup_path}")
+    raw_node = tree.add(f"[yellow]Raw Chapters Renamed ({len(report.raw_renamed)}):[/]")
+    for old_n, new_n in report.raw_renamed[:5]:
+        raw_node.add(f"{old_n} → [bold green]{new_n}[/]")
+    if len(report.raw_renamed) > 5:
+        raw_node.add(f"[dim]... {len(report.raw_renamed) - 5} more[/]")
+    if report.translated_renamed:
+        tree.add(f"[green]Translated Chapters Renamed:[/] {len(report.translated_renamed)}")
+    if report.scraper_receipts_updated:
+        tree.add(f"[cyan]Scraper Receipts Updated:[/] {report.scraper_receipts_updated}")
+    if report.metadata_entries_updated:
+        tree.add(f"[cyan]Metadata Entries Remapped:[/] {report.metadata_entries_updated}")
+    if report.summaries_relocated:
+        tree.add(f"[cyan]Summaries Relocated:[/] {report.summaries_relocated}")
+    if report.traces_relocated:
+        tree.add(f"[cyan]Traces Relocated:[/] {report.traces_relocated}")
+    if report.arcs_archived:
+        tree.add(f"[magenta]Inverted Story Arcs Archived:[/] {report.arcs_archived}")
+
+    status_note = "[yellow]Dry run preview complete — no changes written to disk.[/]" if dry_run else "[bold green]✓ Chapter order repaired successfully![/]"
+    console.print(Panel(tree, subtitle=status_note, border_style="green", padding=(1, 2)))
+
+
 def cmd_tui(args: argparse.Namespace) -> None:
     project_dir = getattr(args, "project_dir", None)
     repo = NovelRepository(project_dir) if project_dir else NovelRepository()
@@ -1251,6 +1314,7 @@ def main() -> None:
     p_batch.add_argument("--rerank", action=argparse.BooleanOptionalAction, default=True, help="Enable Stage 2 Cross-Encoder reranking for RAG (default: True)")
     p_batch.add_argument("--filter-extractor", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable per-chunk character/glossary filtering for Entity Extractor")
     p_batch.add_argument("--reconcile-terms", action=argparse.BooleanOptionalAction, default=None, help="Enable post-polish term and character reconciliation via Chronicler Agent (default: True)")
+    p_batch.add_argument("--ignore-order-warning", action="store_true", help="Proceed with batch translation even if pre-flight check detects likely reversed chapter ordering")
 
     # scan
     p_scan = subparsers.add_parser("scan", help="Fast scan chapter queue and project status in NOVEL_PROJECTS_DIR")
@@ -1358,6 +1422,13 @@ def main() -> None:
     p_realign.add_argument("--dry-run", action="store_true", help="Preview realignment changes without modifying disk")
     p_realign.add_argument("--re-chronicle", action="store_true", help="Use ChroniclerAgent to re-generate summaries for vacated chapter slots")
 
+    # repair-order
+    p_repair_order = subparsers.add_parser("repair-order", help="Reverse chapter numbering (0001..NNNN -> NNNN..0001) to recover from a reversed scrape")
+    p_repair_order.add_argument("--project-dir", "-p", default=None, help="Root folder of novel project")
+    p_repair_order.add_argument("--folder", "-F", default="raw_chapters", help="Raw chapter folder to reverse (default: raw_chapters)")
+    p_repair_order.add_argument("--mode", choices=["reindex", "reset-translation"], default="reindex", help="reindex: preserve & rename existing translations; reset-translation: fix raw files and archive/reset translation state")
+    p_repair_order.add_argument("--dry-run", action="store_true", help="Preview order repair changes without modifying disk")
+
     # import
     p_import = subparsers.add_parser("import", help="Import and extract chapters & illustrations from an EPUB or PDF novel file")
     p_import.add_argument("file", help="Path to .epub or .pdf novel file")
@@ -1412,6 +1483,8 @@ def main() -> None:
         cmd_migrate_rag(args)
     elif args.command in ("realign-chapters", "realign"):
         cmd_realign_chapters(args)
+    elif args.command == "repair-order":
+        cmd_repair_order(args)
     elif args.command == "import":
         cmd_import(args)
     elif args.command == "export":

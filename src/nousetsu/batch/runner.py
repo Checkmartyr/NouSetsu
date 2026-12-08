@@ -9,10 +9,11 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 from rich.table import Table
 from nousetsu.batch.scanner import ChapterScanner, ChapterTask
 from nousetsu.graph.workflow import NovelTranslationWorkflow
-from nousetsu.models.exceptions import BatchStoppedException
+from nousetsu.models.exceptions import BatchStoppedException, ChapterOrderAnomalyError
 from nousetsu.models.metadata import ChapterMetadata, CheckpointData, PipelineStage, StageArtifacts, StageStatus, TokenUsage
 from nousetsu.models.state import TranslationState
 from nousetsu.storage.repository import NovelRepository
+from nousetsu.utils.chapter_order import audit_chapter_order
 from nousetsu.utils.env import resolve_env
 from nousetsu.utils.language import detect_language
 from nousetsu.utils.rate_limiter import SlidingWindowRateLimiter
@@ -276,11 +277,30 @@ class BatchRunner:
         chapter_filter: Optional[str | int] = None,
         tasks: Optional[List[ChapterTask]] = None,
         progress_callback: Optional[Callable[[str, int, int, str], None]] = None,
-        stage_callback: Optional[Callable[[str, PipelineStage, str, float], None]] = None
+        stage_callback: Optional[Callable[[str, PipelineStage, str, float], None]] = None,
+        ignore_order_warning: bool = False,
     ) -> List[ChapterMetadata]:
         """Execute batch translation across all chapters in directory."""
         if tasks is None:
             tasks = self.scanner.scan_directory(input_dir, output_dir)
+
+        # Pre-flight chapter-order sanity guardrail (checked on full folder queue before slicing/filtering)
+        if tasks and not ignore_order_warning:
+            has_pending = any((not t.is_completed) or force_retranslate for t in tasks)
+            any_completed = any(t.is_completed for t in tasks)
+            if has_pending and (force_retranslate or not any_completed):
+                order_audit = audit_chapter_order([t.source_file.stem for t in tasks])
+                if order_audit.is_suspected_reversed:
+                    warn_msg = order_audit.format_warning()
+                    logger.error("Pre-flight chapter order check failed for '%s': %s", input_dir, warn_msg)
+                    if self.console:
+                        self.console.print(
+                            f"\n[bold red]⚠️ Pre-flight Chapter Order Guard Triggered:[/] {warn_msg}\n"
+                            f"[yellow]Run `nousetsu repair-order --folder {Path(input_dir).name} --dry-run` to inspect/fix ordering, "
+                            f"or pass `--ignore-order-warning` to override.[/]\n"
+                        )
+                    raise ChapterOrderAnomalyError(warn_msg, reasons=order_audit.reasons)
+
         if chapter_filter is not None:
             tasks = ChapterScanner.filter_tasks(tasks, chapter_filter)
             if not tasks and self.console:

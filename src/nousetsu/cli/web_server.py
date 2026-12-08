@@ -1348,6 +1348,25 @@ def create_app(dist_dir: Optional[Path] = None) -> FastAPI:
         _CHAPTERS_CACHE[cache_key] = (now, results)
         return results
 
+    @app.get("/api/chapters/order-audit")
+    async def get_chapters_order_audit(
+        project_path: Optional[str] = Query(None),
+        folder: Optional[str] = Query(None)
+    ) -> Dict[str, Any]:
+        """Run zero-LLM pre-flight chapter ordering anomaly check on a project folder."""
+        from nousetsu.utils.chapter_order import audit_chapter_order
+
+        repo = _resolve_repo(project_path)
+        tasks = _scan_project_tasks(repo, folder=folder)
+        audit = audit_chapter_order([t.source_file.stem for t in tasks])
+        return {
+            "is_suspected_reversed": audit.is_suspected_reversed,
+            "confidence": audit.confidence,
+            "warning": audit.format_warning() or None,
+            "reasons": audit.reasons,
+            "metrics": audit.metrics,
+        }
+
     @app.get("/api/chapters/{chapter_num}/content")
     async def get_chapter_content(
         chapter_num: int,
