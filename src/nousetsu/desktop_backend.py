@@ -84,7 +84,11 @@ def _run_scraper_worker(args: list[str]) -> None:
             raise SystemExit("Usage: nousetsu-backend --scraper-worker romanize <title>")
         romanize_text: Any = import_module("src.utils.romanizer").romanize_text
 
-        print(romanize_text(operation_args[0]))
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write((romanize_text(operation_args[0]) + "\n").encode("utf-8"))
+            sys.stdout.buffer.flush()
+        else:
+            print(romanize_text(operation_args[0]))
         return
 
     if operation not in {"inspect", "extract"}:

@@ -2,6 +2,7 @@
 Scraper Bridge: executes Novel-Scraper commands via subprocess and handles streaming progress.
 """
 
+from nousetsu.utils.chapter_order import audit_chapter_order
 from nousetsu.utils.env import resolve_env
 import asyncio
 import json
@@ -151,8 +152,9 @@ class NovelScraperBridge:
             command = [str(self.python_exe), "--scraper-worker", "romanize", cleaned_title]
         else:
             script = (
+                "import sys; "
                 "from src.utils.romanizer import romanize_text; "
-                "import sys; print(romanize_text(sys.argv[1]))"
+                "sys.stdout.buffer.write((romanize_text(sys.argv[1]) + '\\n').encode('utf-8'))"
             )
             command = [str(self.python_exe), "-c", script, cleaned_title]
         try:
@@ -228,6 +230,13 @@ class NovelScraperBridge:
                 ScraperChapterItem(index=c["index"], title=c["title"], url=c["url"], volume=c.get("volume"))
                 for c in data.get("chapters", [])
             ]
+            issues = list(data.get("issues", []))
+            order_audit = audit_chapter_order([c.title for c in chapters])
+            if order_audit.is_suspected_reversed:
+                warn_msg = order_audit.format_warning()
+                logger.warning("Scraper inspect order anomaly for %s: %s", url, warn_msg)
+                if warn_msg not in issues:
+                    issues.append(warn_msg)
             novel_title = data.get("novel_title", "Unknown Novel")
             romanized_title = await self.romanize_title(novel_title)
 
@@ -256,7 +265,7 @@ class NovelScraperBridge:
                 claimed_chapter_count=data.get("claimed_chapter_count"),
                 confidence_score=data.get("confidence_score", 0),
                 completeness_evidence=data.get("completeness_evidence", []),
-                issues=data.get("issues", []),
+                issues=issues,
                 metrics=data.get("metrics", {}),
             )
         except Exception as e:
@@ -441,6 +450,16 @@ class NovelScraperBridge:
                     for field in ("saved", "skipped", "failed", "blocked", "cancelled"):
                         statuses = {"failed", "source_update_available", "local_modified", "index_conflict"} if field == "failed" else {field}
                         setattr(status_obj, field, sum(outcome.get("status") in statuses for outcome in status_obj.outcomes))
+                    ordered_titles = [
+                        str(item.get("title") or item.get("file") or "")
+                        for item in sorted(status_obj.outcomes, key=lambda item: item.get("index", 0))
+                    ]
+                    order_audit = audit_chapter_order(ordered_titles)
+                    if order_audit.is_suspected_reversed:
+                        warn_msg = order_audit.format_warning()
+                        logger.warning("Scraper extract order anomaly for %s: %s", req.url, warn_msg)
+                        if warn_msg not in status_obj.issues:
+                            status_obj.issues.append(warn_msg)
                 status_obj.total_chapters = terminal.get("total_selected") or terminal.get("total_chapters", status_obj.total_chapters)
                 status_obj.current_chapter = len(status_obj.outcomes) or terminal.get("completed", 0)
                 (status_obj.current_chapter, status_obj.total_chapters,

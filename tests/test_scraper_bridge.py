@@ -400,3 +400,22 @@ def test_scraper_status_not_found():
 
     response = client.get("/api/scraper/status/non-existent-task-id")
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_scraper_bridge_romanize_title_handles_fullwidth_punctuation_without_utf8_env(monkeypatch):
+    """Regression test: Windows cp1252 subprocesses must not crash on fullwidth JP punctuation like '？'."""
+    bridge = NovelScraperBridge()
+    if not bridge.is_available():
+        pytest.skip("Novel-Scraper submodule is not available")
+
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+
+    raw_title = "冷徹な闇の女神様の孤独を癒したら、甘々束縛生活が始まったんですけど！？"
+    romanized = await bridge.romanize_title(raw_title)
+
+    assert romanized != raw_title
+    assert romanized.isascii(), f"Expected ASCII romanization, got: {romanized!r}"
+    assert "Reitetsu" in romanized
+    assert romanized.endswith("?")
