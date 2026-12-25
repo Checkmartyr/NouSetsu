@@ -14,7 +14,7 @@ export interface WorkspaceRoute {
   section?: string;
 }
 
-const workspaces = ['studio', 'reader', 'traces', 'bible', 'settings', 'setup'];
+const workspaces = ['library', 'studio', 'reader', 'traces', 'bible', 'settings', 'setup'];
 const bibleSections = ['characters', 'visualizer', 'glossary', 'memory', 'raw'];
 const settingsSections = ['global', 'updates', 'logs', 'all', 'general', 'models', 'review', 'chunking', 'memory', 'rag', 'safety', 'ratelimit', 'procedural', 'paths'];
 const stages = ['extraction', 'drafting', 'critique', 'polishing', 'chronicling'];

@@ -6,6 +6,7 @@ import {
   Layers,
   BookOpen,
   BookMarked,
+  Library,
   Settings as SettingsIcon,
   Play,
   Plus
@@ -49,6 +50,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const navTabs: { id: WorkspaceTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'library', label: 'Library', icon: <Library className="w-3.5 h-3.5" /> },
     { id: 'studio', label: 'Studio', icon: <Play className="w-3 h-3 fill-current" /> },
     { id: 'reader', label: 'Reader', icon: <BookOpen className="w-3.5 h-3.5" /> },
     { id: 'bible', label: 'Novel Bible', icon: <BookMarked className="w-3.5 h-3.5" /> },
@@ -103,7 +105,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* TUI Project Selector Dropdown & New Project Button */}
             {activeProject && projects.length > 0 ? (
-              <div className="flex items-center gap-1.5 max-w-[240px]">
+              <div className="flex items-center gap-1.5 max-w-[190px] xl:max-w-[240px]">
                 <select
                   value={
                     projects.find(

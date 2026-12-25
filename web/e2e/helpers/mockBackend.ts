@@ -2,10 +2,16 @@ import type { Page } from '@playwright/test';
 import type { ChapterItem, TranslationStatus } from '../../src/types/dashboard';
 
 export const projectPaths = ['C:/novels/A novel & 世界', 'C:/novels/Second', 'C:/novels/Third'];
+const projectShelfMeta = [
+  { genre: 'fantasy', raw_chapters_count: 10, translated_chapters_count: 4, cover_image: 'cover.webp', last_updated_mtime: 300 },
+  { genre: 'romance', raw_chapters_count: 20, translated_chapters_count: 20, cover_image: null, last_updated_mtime: 200 },
+  { genre: 'xianxia', raw_chapters_count: 15, translated_chapters_count: 0, cover_image: null, last_updated_mtime: 100 },
+];
 export const projects = projectPaths.map((path, index) => ({
-  path, name: `Novel${index + 1}`, title: `Novel ${index + 1}`, genre: 'fantasy',
+  path, name: `Novel${index + 1}`, title: `Novel ${index + 1}`,
   source_language: 'Japanese', target_language: 'English', has_traces: true,
   trace_count: 3, latest_trace_mtime: 1,
+  ...projectShelfMeta[index],
 }));
 const chapterPairs = [{ num: 1, folder: null }, { num: 1, folder: 'Volume 01' }, { num: 2, folder: 'Volume 01' }];
 export const chapters: ChapterItem[] = chapterPairs.map(({ num, folder }) => ({
@@ -53,7 +59,7 @@ export async function mockBackend(page: Page, options: {
   chapters?: ChapterItem[]; uploadChapters?: ChapterItem[];
 } = {}) {
   const rosters = new Map<string, ChapterItem[]>();
-  let status: TranslationStatus = { is_running: false, active_chapter: null, active_folder: null, active_stage: null, completed_count: 3, total_count: 3, paused_reason: null, last_log: null };
+  let status: TranslationStatus = { is_running: false, active_project_path: null, active_chapter: null, active_folder: null, active_stage: null, completed_count: 3, total_count: 3, paused_reason: null, last_log: null };
   const roster = (project: string) => rosters.get(project) ?? options.chapters ?? chapters;
   const state = { active: 0, environment: 0, desktop: 0, switches: [] as string[], concurrentSwitches: 0, maxConcurrentSwitches: 0, unexpected: [] as string[], delayedContentCompleted: false,
     holdNextRegistry: false, registryHeld: false, registryReleased: false, releaseRegistry: null as (() => void) | null,
@@ -146,6 +152,12 @@ export async function mockBackend(page: Page, options: {
       const folders = options.chapters !== undefined || rosters.has(target)
         ? [...new Set(roster(target).map((item) => item.folder).filter((folder): folder is string => Boolean(folder)))] : ['Volume 01'];
       return fulfill({ json: { folders, default_folder: folders[0] || 'raw_chapters', output_folders: [], default_output_dir: 'translated_chapters' } });
+    }
+    if (endpoint.startsWith('/api/project/assets/')) {
+      return fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300"><rect width="100%" height="100%" fill="#46262a"/></svg>',
+      });
     }
     if (endpoint === '/api/model-catalog') return fulfill({ json: { provider: url.searchParams.get('provider'), models: [], configured: false } });
     if (endpoint === '/api/logs/frontend') return fulfill({ json: { success: true } });

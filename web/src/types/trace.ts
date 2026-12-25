@@ -64,6 +64,10 @@ export interface ProjectMeta {
   trace_count: number;
   latest_trace_mtime: number;
   is_active?: boolean;
+  raw_chapters_count?: number;
+  translated_chapters_count?: number;
+  cover_image?: string | null;
+  last_updated_mtime?: number;
 }
 
 export interface ActiveProjectResponse {

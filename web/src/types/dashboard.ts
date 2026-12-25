@@ -1,4 +1,4 @@
-export type WorkspaceTab = 'studio' | 'reader' | 'bible' | 'traces' | 'settings' | 'setup';
+export type WorkspaceTab = 'library' | 'studio' | 'reader' | 'bible' | 'traces' | 'settings' | 'setup';
 
 export interface TokenMetricTotals {
   total_tokens: number;
@@ -109,6 +109,7 @@ export interface ChapterContent {
 
 export interface TranslationStatus {
   is_running: boolean;
+  active_project_path?: string | null;
   active_chapter: number | null;
   active_folder: string | null;
   active_stage: string | null;

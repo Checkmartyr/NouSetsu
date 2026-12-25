@@ -456,3 +456,81 @@ def test_folders_and_upload_endpoints(client: TestClient, web_test_repo: NovelRe
         "files": [{"name": "evil.txt", "content": "hack"}],
     })
     assert res_bad.status_code == 400
+
+
+def test_project_library_shelf_metadata_and_status(client: TestClient, web_test_repo: NovelRepository):
+    """Verify /api/projects and /api/active-project expose shelf chapter counts, cover image, and active_project_path."""
+    from nousetsu.cli.web_server import _invalidate_chapter_caches
+    from nousetsu.storage.repository import ProjectRegistry
+
+    # Register repo and add a cover asset plus a second volume chapter
+    registry = ProjectRegistry()
+    registry.register_project(web_test_repo.root_dir)
+    registry.set_last_active_project(web_test_repo.root_dir)
+
+    assets_dir = web_test_repo.root_dir / "assets"
+    assets_dir.mkdir(exist_ok=True)
+    (assets_dir / "cover.webp").write_bytes(b"RIFF....WEBP")
+
+    vol_raw = web_test_repo.root_dir / "Volume_02"
+    vol_raw.mkdir(exist_ok=True)
+    (vol_raw / "0002.txt").write_text("Chapter 2 raw", encoding="utf-8")
+    vol_out = web_test_repo.root_dir / "Volume_02_en"
+    vol_out.mkdir(exist_ok=True)
+    (vol_out / "0002.md").write_text("# Chapter 2", encoding="utf-8")
+
+    _invalidate_chapter_caches()
+
+    res = client.get("/api/projects")
+    assert res.status_code == 200
+    data = res.json()
+    active_meta = data["active_project"]
+    assert active_meta is not None
+    assert active_meta["raw_chapters_count"] == 2
+    assert active_meta["translated_chapters_count"] == 2
+    assert active_meta["cover_image"] == "cover.webp"
+    assert active_meta["last_updated_mtime"] > 0
+
+    # Verify /api/translate/status includes active_project_path
+    res_status = client.get("/api/translate/status")
+    assert res_status.status_code == 200
+    status_data = res_status.json()
+    assert "active_project_path" in status_data
+    assert status_data["active_project_path"] is None
+
+
+def test_project_cover_discovery_variants_and_asset_serving(client: TestClient, tmp_path: Path):
+    """Verify _find_project_cover finds *cover*.*, assets/covers/*, and project-root cover.* and serves HTTP 200."""
+    from nousetsu.cli.web_server import _get_project_meta, _invalidate_chapter_caches
+
+    # 1. Filename containing 'cover' inside assets/
+    proj_contains = tmp_path / "proj_contains"
+    NovelRepository(proj_contains).initialize_project(title="Contains Cover")
+    (proj_contains / "assets").mkdir()
+    (proj_contains / "assets" / "vol1_cover.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    _invalidate_chapter_caches()
+    meta1 = _get_project_meta(proj_contains)
+    assert meta1["cover_image"] == "vol1_cover.png"
+    res1 = client.get(f"/api/project/assets/{meta1['cover_image']}", params={"project_path": str(proj_contains)})
+    assert res1.status_code == 200
+
+    # 2. Nested assets/covers/ subfolder
+    proj_nested = tmp_path / "proj_nested"
+    NovelRepository(proj_nested).initialize_project(title="Nested Cover")
+    (proj_nested / "assets" / "covers").mkdir(parents=True)
+    (proj_nested / "assets" / "covers" / "front.jpg").write_bytes(b"\xff\xd8\xff\xe0")
+    _invalidate_chapter_caches()
+    meta2 = _get_project_meta(proj_nested)
+    assert meta2["cover_image"] == "covers/front.jpg"
+    res2 = client.get(f"/api/project/assets/{meta2['cover_image']}", params={"project_path": str(proj_nested)})
+    assert res2.status_code == 200
+
+    # 3. Project root cover.jpg fallback
+    proj_root = tmp_path / "proj_root"
+    NovelRepository(proj_root).initialize_project(title="Root Cover")
+    (proj_root / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0")
+    _invalidate_chapter_caches()
+    meta3 = _get_project_meta(proj_root)
+    assert meta3["cover_image"] == "cover.jpg"
+    res3 = client.get(f"/api/project/assets/{meta3['cover_image']}", params={"project_path": str(proj_root)})
+    assert res3.status_code == 200

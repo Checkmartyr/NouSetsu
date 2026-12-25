@@ -16,6 +16,7 @@ import { TraceTimeline } from './components/TraceTimeline';
 import { TraceDetail, DetailTab } from './components/TraceDetail';
 import { ProjectTokenAnalytics } from './components/ProjectTokenAnalytics';
 import { StudioView } from './components/StudioView';
+import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { BibleView } from './components/BibleView';
 import { SettingsView } from './components/SettingsView';
@@ -61,6 +62,7 @@ export const App: React.FC = () => {
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
   const [autoSync, setAutoSync] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isRefreshingLibrary, setIsRefreshingLibrary] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
   const [syncToast, setSyncToast] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -320,6 +322,26 @@ export const App: React.FC = () => {
 
   const handleSwitchProject = (targetPath: string) => navigateWorkspace(getRoute().workspace, targetPath);
 
+  const refreshProjectLibrary = useCallback(async () => {
+    if (switchingRef.current) return;
+    setIsRefreshingLibrary(true);
+    try {
+      const registry = await fetchActiveProject();
+      if (!registry || switchingRef.current) return;
+      setProjects(registry.projects);
+      projectsRef.current = registry.projects;
+      if (registry.projects_dir) setProjectsDirName(registry.projects_dir.split(/[/\\]/).pop() || 'project');
+    } finally {
+      setIsRefreshingLibrary(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isAppReady && !isSwitching && activeWorkspace === 'library') {
+      void refreshProjectLibrary();
+    }
+  }, [isAppReady, isSwitching, activeWorkspace, refreshProjectLibrary]);
+
   // Open directory via File System Access API
   const handleOpenDirectory = async () => {
     setErrorMessage(null);
@@ -480,7 +502,18 @@ export const App: React.FC = () => {
 
       {/* Workspace Body */}
       <div className="flex-1 overflow-hidden">
-        {isSwitching || (route.project && !sameProject(route.project, activeProject?.path)) ? (
+        {activeWorkspace === 'library' ? (
+          <LibraryView
+            projects={projects}
+            activeProject={activeProject}
+            projectsDirName={projectsDirName}
+            isRefreshing={isRefreshingLibrary}
+            onOpenProject={(targetPath, targetWorkspace) => navigateWorkspace(targetWorkspace, targetPath)}
+            onOpenNewProjectModal={() => setIsNewProjectModalOpen(true)}
+            onOpenExternalFolder={() => setOpenProjectDialog(true)}
+            onRefresh={() => { void refreshProjectLibrary(); }}
+          />
+        ) : isSwitching || (route.project && !sameProject(route.project, activeProject?.path)) ? (
           <div className="p-6 text-xs text-[#aea69c]">Loading project...</div>
         ) : activeWorkspace === 'studio' ? (
           <StudioView

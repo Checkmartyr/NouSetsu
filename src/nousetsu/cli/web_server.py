@@ -211,6 +211,7 @@ class ActiveTranslationJob:
 
     def __init__(self) -> None:
         self.is_running: bool = False
+        self.active_project_path: Optional[str] = None
         self.active_chapter: Optional[int] = None
         self.active_folder: Optional[str] = None
         self.active_stage: Optional[str] = None
@@ -223,6 +224,11 @@ class ActiveTranslationJob:
             if self.is_running:
                 raise RuntimeError("A translation task is already in progress.")
             self.is_running = True
+            repo_arg = kwargs.get("repo")
+            if repo_arg is not None and hasattr(repo_arg, "root_dir"):
+                self.active_project_path = str(Path(repo_arg.root_dir).resolve())
+            else:
+                self.active_project_path = None
             self.stop_event = threading.Event()
             self.thread = threading.Thread(
                 target=target_fn,
@@ -242,6 +248,7 @@ class ActiveTranslationJob:
     def finish(self) -> None:
         with self.lock:
             self.is_running = False
+            self.active_project_path = None
             self.active_chapter = None
             self.active_folder = None
             self.active_stage = None
@@ -367,8 +374,164 @@ def _invalidate_chapter_caches(project_path: Optional[str] = None) -> None:
         _TRACES_CACHE.clear()
 
 
+_COVER_PRIORITY = ("cover.webp", "cover.jpg", "cover.jpeg", "cover.png", "cover.avif", "cover.gif")
+_COVER_IMAGE_EXTS = {".webp", ".jpg", ".jpeg", ".png", ".avif", ".gif"}
+
+
+def _find_project_cover(project_path: Path, raw_dir_name: str = "raw_chapters") -> Optional[str]:
+    """Return preferred cover image asset path if present in project or volume assets folders.
+
+    Discovery priority:
+    1. Exact ``cover.<ext>`` in ``assets/``
+    2. Any image whose filename contains ``cover`` in ``assets/``
+    3. Any image inside ``assets/cover/`` or ``assets/covers/``
+    4. Exact ``cover.<ext>`` or ``*cover*.*`` in ``<raw_dir>/assets/`` and volume ``*/assets/``
+    5. Exact ``cover.<ext>`` at the project root
+    """
+
+    def _scan_dir(
+        directory: Path,
+        *,
+        allow_contains: bool = True,
+        allow_any_image: bool = False,
+        rel_prefix: str = "",
+    ) -> Optional[str]:
+        if not directory.is_dir():
+            return None
+        try:
+            exact: Dict[str, str] = {}
+            contains: List[str] = []
+            any_imgs: List[str] = []
+            with os.scandir(directory) as it:
+                for entry in it:
+                    if not entry.is_file():
+                        continue
+                    low = entry.name.lower()
+                    ext = Path(low).suffix
+                    if ext not in _COVER_IMAGE_EXTS:
+                        continue
+                    if low in _COVER_PRIORITY:
+                        exact[low] = entry.name
+                    elif allow_contains and "cover" in low:
+                        contains.append(entry.name)
+                    elif allow_any_image:
+                        any_imgs.append(entry.name)
+            for pref in _COVER_PRIORITY:
+                if pref in exact:
+                    return f"{rel_prefix}{exact[pref]}"
+            if contains:
+                contains.sort(key=lambda n: n.lower())
+                return f"{rel_prefix}{contains[0]}"
+            if any_imgs:
+                any_imgs.sort(key=lambda n: n.lower())
+                return f"{rel_prefix}{any_imgs[0]}"
+        except OSError:
+            pass
+        return None
+
+    assets_dir = project_path / "assets"
+    hit = _scan_dir(assets_dir, allow_contains=True)
+    if hit:
+        return hit
+
+    for sub in ("cover", "covers"):
+        hit = _scan_dir(assets_dir / sub, allow_contains=True, allow_any_image=True, rel_prefix=f"{sub}/")
+        if hit:
+            return hit
+
+    if raw_dir_name:
+        hit = _scan_dir(project_path / raw_dir_name / "assets", allow_contains=True)
+        if hit:
+            return hit
+
+    try:
+        children = sorted(
+            (e for e in os.scandir(project_path) if e.is_dir() and not e.name.startswith(".") and e.name not in ("assets", raw_dir_name)),
+            key=lambda e: e.name.lower(),
+        )
+        for entry in children:
+            hit = _scan_dir(Path(entry.path) / "assets", allow_contains=True)
+            if hit:
+                return hit
+    except OSError:
+        pass
+
+    return _scan_dir(project_path, allow_contains=False)
+
+
+def _count_project_chapters(repo: NovelRepository, cfg: Optional[ProjectConfig]) -> Tuple[int, int, float]:
+    """Fast scandir count of (raw_chapters, translated_chapters, latest_output_mtime) across root and volume folders."""
+    raw_count = 0
+    translated_count = 0
+    latest_mtime = 0.0
+
+    try:
+        effective_cfg = cfg or ProjectConfig()
+        root_dir = repo.root_dir
+        raw_path = effective_cfg.get_raw_path(root_dir)
+        output_path = effective_cfg.get_output_path(root_dir)
+
+        pairs: List[Tuple[Path, Path]] = []
+        seen_raw: set[str] = set()
+
+        def _add_pair(r_dir: Path, o_dir: Path) -> None:
+            try:
+                key = str(r_dir.resolve())
+            except OSError:
+                key = str(r_dir)
+            if key not in seen_raw:
+                seen_raw.add(key)
+                pairs.append((r_dir, o_dir))
+
+        if raw_path.is_dir():
+            _add_pair(raw_path, output_path)
+
+        try:
+            for raw_folder, out_folder, _ in repo.discover_folders():
+                r_dir = effective_cfg.get_folder_path(root_dir, raw_folder)
+                o_dir = effective_cfg.get_folder_path(root_dir, out_folder, output=True)
+                _add_pair(r_dir, o_dir)
+        except Exception:
+            pass
+
+        seen_out: set[str] = set()
+        for r_dir, o_dir in pairs:
+            if r_dir.is_dir():
+                try:
+                    with os.scandir(r_dir) as it:
+                        for entry in it:
+                            if entry.is_file() and entry.name.lower().endswith((".txt", ".md")):
+                                raw_count += 1
+                except OSError:
+                    pass
+
+            try:
+                out_key = str(o_dir.resolve())
+            except OSError:
+                out_key = str(o_dir)
+            if out_key not in seen_out and o_dir.is_dir():
+                seen_out.add(out_key)
+                try:
+                    with os.scandir(o_dir) as it:
+                        for entry in it:
+                            if entry.is_file() and entry.name.lower().endswith(".md"):
+                                translated_count += 1
+                                try:
+                                    mt = entry.stat().st_mtime
+                                    if mt > latest_mtime:
+                                        latest_mtime = mt
+                                except OSError:
+                                    pass
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+    return raw_count, translated_count, latest_mtime
+
+
 def _get_project_meta(project_path: Path) -> Dict[str, Any]:
-    """Extract metadata (title, genre, languages, trace stats) for a project directory with TTL caching."""
+    """Extract metadata (title, genre, languages, trace stats, shelf progress & cover) for a project directory with TTL caching."""
     p_str = str(project_path.resolve())
     now = time.time()
     if p_str in _PROJECT_META_CACHE:
@@ -376,13 +539,30 @@ def _get_project_meta(project_path: Path) -> Dict[str, Any]:
         if now - cached_ts < 3.0:
             return dict(cached_meta)
 
+    repo = NovelRepository(project_path)
+    loaded_cfg: Optional[ProjectConfig] = None
     try:
         if (project_path / ".novel/config.yaml").exists():
-            NovelRepository(project_path).load_config()
+            loaded_cfg = repo.load_config()
         elif (project_path / ".novel/config.json").exists():
-            ProjectConfig.model_validate(json.loads((project_path / ".novel/config.json").read_text(encoding="utf-8")))
+            loaded_cfg = ProjectConfig.model_validate(json.loads((project_path / ".novel/config.json").read_text(encoding="utf-8")))
     except Exception:
-        return {"path": p_str, "title": project_path.name, "genre": "general", "source_language": "", "target_language": "", "has_traces": False, "trace_count": 0, "latest_trace_mtime": 0, "settings_error": "Project configuration is invalid or unavailable"}
+        return {
+            "path": p_str,
+            "name": project_path.name,
+            "title": project_path.name,
+            "genre": "general",
+            "source_language": "",
+            "target_language": "",
+            "has_traces": False,
+            "trace_count": 0,
+            "latest_trace_mtime": 0,
+            "raw_chapters_count": 0,
+            "translated_chapters_count": 0,
+            "cover_image": None,
+            "last_updated_mtime": 0,
+            "settings_error": "Project configuration is invalid or unavailable",
+        }
 
     title = project_path.name
     genre = "general"
@@ -477,6 +657,20 @@ def _get_project_meta(project_path: Path) -> Dict[str, Any]:
                     except OSError:
                         pass
 
+    raw_count, translated_count, latest_output_mtime = _count_project_chapters(repo, loaded_cfg)
+    raw_dir_name = (loaded_cfg.raw_dir if loaded_cfg and loaded_cfg.raw_dir else "raw_chapters")
+    cover_image = _find_project_cover(project_path, raw_dir_name=raw_dir_name)
+
+    last_updated_mtime = max(latest_mtime, latest_output_mtime)
+    for mtime_cand in (novel_dir / "metadata.json", config_file, config_json):
+        if mtime_cand.exists():
+            try:
+                mt = mtime_cand.stat().st_mtime
+                if mt > last_updated_mtime:
+                    last_updated_mtime = mt
+            except OSError:
+                pass
+
     res = {
         "path": p_str,
         "name": project_path.name,
@@ -487,6 +681,10 @@ def _get_project_meta(project_path: Path) -> Dict[str, Any]:
         "has_traces": has_traces,
         "trace_count": trace_count,
         "latest_trace_mtime": latest_mtime,
+        "raw_chapters_count": raw_count,
+        "translated_chapters_count": translated_count,
+        "cover_image": cover_image,
+        "last_updated_mtime": last_updated_mtime,
     }
     _PROJECT_META_CACHE[p_str] = (now, res)
     return dict(res)
@@ -665,16 +863,17 @@ def _find_chapter_files(
         if cand.is_dir():
             raw_dirs.append((folder, cand))
 
-    # 2. Configured default raw_chapters
     raw_default = cfg.get_raw_path(repo.root_dir)
-    if raw_default.is_dir() and not any(d == raw_default for _, d in raw_dirs):
-        raw_dirs.append((None, raw_default))
+    if not folder or folder == "all":
+        if raw_default.is_dir() and not any(d == raw_default for _, d in raw_dirs):
+            raw_dirs.append((None, raw_default))
 
     # 3. Share volume discovery with the scanner, including nested source folders.
-    for raw_folder, _, _ in repo.discover_folders():
-        candidate = cfg.get_folder_path(repo.root_dir, raw_folder)
-        if not any(directory == candidate for _, directory in raw_dirs):
-            raw_dirs.append((raw_folder, candidate))
+    if not folder or folder == "all":
+        for raw_folder, _, _ in repo.discover_folders():
+            candidate = cfg.get_folder_path(repo.root_dir, raw_folder)
+            if not any(directory == candidate for _, directory in raw_dirs):
+                raw_dirs.append((raw_folder, candidate))
 
     for f_name, r_dir in raw_dirs:
         try:
@@ -683,9 +882,7 @@ def _find_chapter_files(
                     if entry.is_file():
                         name_lower = entry.name.lower()
                         if name_lower.endswith(".txt") or name_lower.endswith(".md"):
-                            stem = Path(entry.name).stem
-                            seq_m = LEADING_SEQ_PATTERN.match(stem)
-                            ch = int(seq_m.group(1)) if seq_m else extract_chapter_num(Path(entry.path), idx)
+                            ch = idx
                             if ch == chapter_num:
                                 src_file = Path(entry.path)
                                 # Resolve the target-language output directory.
@@ -1388,9 +1585,6 @@ def create_app(dist_dir: Optional[Path] = None) -> FastAPI:
             # 2. Fallback to tasks scan only if direct file resolution didn't locate the chapter
             tasks = _scan_project_tasks(repo, folder=folder)
             task = next((t for t in tasks if t.chapter_num == chapter_num), None)
-            if not task and folder:
-                all_tasks = _scan_project_tasks(repo, folder=None)
-                task = next((t for t in all_tasks if t.chapter_num == chapter_num), None)
             if task:
                 source_file = task.source_file
                 output_file = task.output_file
@@ -1465,6 +1659,7 @@ def create_app(dist_dir: Optional[Path] = None) -> FastAPI:
     async def get_translation_status() -> Dict[str, Any]:
         return {
             "is_running": active_job.is_running,
+            "active_project_path": active_job.active_project_path,
             "active_chapter": active_job.active_chapter,
             "active_folder": active_job.active_folder,
             "active_stage": active_job.active_stage,
@@ -1974,13 +2169,125 @@ def create_app(dist_dir: Optional[Path] = None) -> FastAPI:
             logger.exception("Failed to compile eBook: %s", e)
             raise HTTPException(status_code=500, detail=f"Failed to compile eBook: {e}")
 
-    @app.get("/api/project/assets/{filename:path}")
-    async def get_project_asset(filename: str, project_path: Optional[str] = Query(None)) -> FileResponse:
-        """Serve extracted novel illustrations or assets."""
-        repo = _resolve_repo(project_path)
-        asset_file = (repo.root_dir / "assets" / filename).resolve()
+    _ALLOWED_IMAGE_ASSET_EXTENSIONS = {
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif", ".bmp",
+    }
+
+    def _resolve_project_asset_path(
+        repo: NovelRepository,
+        filename: str,
+        folder: Optional[str] = None,
+    ) -> Optional[Path]:
+        """Safely resolve a novel illustration/asset across project assets and volume folders."""
+        raw_req = (filename or "").strip().replace("\\", "/")
+        while raw_req.startswith("./"):
+            raw_req = raw_req[2:]
+        raw_req = raw_req.lstrip("/")
+        if not raw_req or "\x00" in raw_req:
+            return None
+
+        rel_parts = [p for p in raw_req.split("/") if p]
+        if not rel_parts or any(p in ("..", ".") for p in rel_parts):
+            return None
+
+        root_resolved = repo.root_dir.resolve()
         assets_root = (repo.root_dir / "assets").resolve()
-        if not str(asset_file).startswith(str(assets_root)) or not asset_file.is_file():
+
+        rel_path = Path(*rel_parts)
+        stripped_parts = rel_parts[1:] if rel_parts[0].lower() == "assets" and len(rel_parts) > 1 else rel_parts
+        stripped_rel = Path(*stripped_parts)
+        basename = rel_parts[-1]
+        is_allowed_image = Path(basename).suffix.lower() in _ALLOWED_IMAGE_ASSET_EXTENSIONS
+
+        def _check(candidate: Path, *, allow_non_image: bool = False) -> Optional[Path]:
+            try:
+                resolved = candidate.resolve()
+            except Exception:
+                return None
+            if not resolved.is_relative_to(root_resolved):
+                return None
+            if not resolved.is_file():
+                return None
+            if not allow_non_image and not resolved.is_relative_to(assets_root):
+                if resolved.suffix.lower() not in _ALLOWED_IMAGE_ASSET_EXTENSIONS:
+                    return None
+            return resolved
+
+        # 1. Canonical project-root assets directory (always permitted within assets/)
+        for cand in (assets_root / stripped_rel, assets_root / rel_path):
+            hit = _check(cand, allow_non_image=True)
+            if hit is not None:
+                return hit
+
+        if not is_allowed_image:
+            return None
+
+        # 2. Active chapter folder (and corresponding raw base folder if folder is *_th / *_trans)
+        if folder and folder.strip():
+            clean_folder = folder.strip().replace("\\", "/").strip("/")
+            f_parts = [p for p in clean_folder.split("/") if p]
+            if f_parts and not any(p in ("..", ".") for p in f_parts):
+                folder_candidates = [Path(*f_parts)]
+                base_name = re.sub(r"_(th|trans|en|translated)$", "", f_parts[-1], flags=re.IGNORECASE)
+                if base_name and base_name != f_parts[-1]:
+                    folder_candidates.append(Path(*f_parts[:-1], base_name))
+                for f_rel in folder_candidates:
+                    f_dir = repo.root_dir / f_rel
+                    for cand in (
+                        f_dir / "assets" / stripped_rel,
+                        f_dir / "assets" / basename,
+                        f_dir / rel_path,
+                    ):
+                        hit = _check(cand)
+                        if hit is not None:
+                            return hit
+
+        # 3. Configured raw_chapters and output directories
+        try:
+            cfg = repo.load_config()
+            for base_dir in (cfg.get_raw_path(repo.root_dir), cfg.get_output_path(repo.root_dir)):
+                for cand in (
+                    base_dir / "assets" / stripped_rel,
+                    base_dir / "assets" / basename,
+                    base_dir / rel_path,
+                ):
+                    hit = _check(cand)
+                    if hit is not None:
+                        return hit
+        except Exception:
+            pass
+
+        # 4. Direct project-relative image path (e.g. images/p01.png)
+        hit = _check(repo.root_dir / rel_path)
+        if hit is not None:
+            return hit
+
+        # 5. Fallback scan across immediate volume subdirectories' assets/ folders
+        try:
+            for child in sorted(repo.root_dir.iterdir(), key=lambda p: p.name):
+                if not child.is_dir() or child.name.startswith("."):
+                    continue
+                child_assets = child / "assets"
+                if child_assets.is_dir():
+                    for cand in (child_assets / stripped_rel, child_assets / basename):
+                        hit = _check(cand)
+                        if hit is not None:
+                            return hit
+        except Exception:
+            pass
+
+        return None
+
+    @app.get("/api/project/assets/{filename:path}")
+    async def get_project_asset(
+        filename: str,
+        project_path: Optional[str] = Query(None),
+        folder: Optional[str] = Query(None),
+    ) -> FileResponse:
+        """Serve extracted novel illustrations or assets across project and volume asset folders."""
+        repo = _resolve_repo(project_path)
+        asset_file = _resolve_project_asset_path(repo, filename, folder=folder)
+        if asset_file is None:
             raise HTTPException(status_code=404, detail="Asset not found")
         return FileResponse(asset_file)
 

@@ -5,7 +5,7 @@ test.describe('Layout & Viewport Responsiveness', () => {
     await page.goto('/');
     await page.waitForSelector('header');
 
-    const tabs = ['Studio', 'Reader', 'Novel Bible', 'Traces', 'Settings'];
+    const tabs = ['Library', 'Studio', 'Reader', 'Novel Bible', 'Traces', 'Settings'];
 
     for (const tabName of tabs) {
       const button = page.locator('header').getByRole('button', { name: tabName, exact: true });
@@ -58,7 +58,7 @@ test.describe('Layout & Viewport Responsiveness', () => {
     await expect(brand).toBeVisible();
 
     // Verify all primary tabs are mounted
-    for (const tab of ['Studio', 'Reader', 'Novel Bible', 'Traces', 'Settings']) {
+    for (const tab of ['Library', 'Studio', 'Reader', 'Novel Bible', 'Traces', 'Settings']) {
       const tabButton = header.getByRole('button', { name: tab, exact: true });
       await expect(tabButton).toBeAttached();
     }
