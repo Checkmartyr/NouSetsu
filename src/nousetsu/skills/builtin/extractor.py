@@ -37,7 +37,8 @@ EXTRACTOR_SKILLS: List[AgentSkill] = [
         title="Social Hierarchy & Relationship Mapping",
         description="Infers interpersonal bonds, seniority, master-disciple links, and faction alignments.",
         content="""### Relationship Mapping Directives:
-- Infer explicit and implicit interpersonal relationships (e.g., sworn sibling, disciple, rival, superior officer).
+- Infer explicit and implicit interpersonal relationships strictly using the directed convention: on Character A's card, map `Character B -> what B is to A` (e.g. sworn sibling, mentor, rival, father, superior officer).
+- Only link named characters in `relationships`; record faction memberships in `new_terms` instead.
 - Record hierarchical dynamics (politeness registers, subordination, affection) in each character's voice field to inform the drafting agent.""",
         languages=["all"],
         genres=["all"],

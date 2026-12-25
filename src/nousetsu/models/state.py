@@ -37,6 +37,7 @@ class TranslationState(BaseModel):
     arc_summary: Optional[ArcSummary] = Field(default=None, description="Current or completed story arc summary")
     reconciled_terms: List[GlossaryItem] = Field(default_factory=list, description="Terms reconciled against final polished prose")
     reconciled_characters: List[CharacterProfile] = Field(default_factory=list, description="Characters reconciled against final polished prose")
+    reconciliation_completed: bool = Field(default=False, description="True when Chronicler successfully reconciled entities against polished prose")
     rag_retrieved_lore: List[SearchResult] = Field(default_factory=list, description="Historical lore snippets retrieved via Hybrid Search RAG")
 
     review_iteration: int = Field(default=1, description="Current review loop iteration (1-indexed)")

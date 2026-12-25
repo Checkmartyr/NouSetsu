@@ -809,6 +809,84 @@ def cmd_repair_order(args: argparse.Namespace) -> None:
     console.print(Panel(tree, subtitle=status_note, border_style="green", padding=(1, 2)))
 
 
+def cmd_audit_bible(args: argparse.Namespace) -> None:
+    """Run a read-only diagnostic health audit on the project's NovelBible."""
+    from rich.panel import Panel
+    from rich.table import Table
+    from nousetsu.storage.bible_audit import audit_bible
+
+    project_dir = getattr(args, "project_dir", None)
+    repo = NovelRepository(project_dir) if project_dir else NovelRepository()
+    bible = repo.load_bible(load_summaries=False)
+    report = audit_bible(bible)
+
+    summary = Table(title=f"Novel Bible Audit — {report.title or repo.root_dir.name}", show_header=True, header_style="bold cyan")
+    summary.add_column("Metric", style="bold")
+    summary.add_column("Count", justify="right")
+    summary.add_column("Sample / Details", style="dim")
+
+    summary.add_row("Characters", str(report.total_characters), f"{report.source_language} → {report.target_language}")
+    summary.add_row("Glossary Terms", str(report.total_glossary), f"{len(report.duplicate_glossary_targets)} duplicate target group(s)")
+    summary.add_row("Relationship Edges", str(report.total_relationships), "")
+    summary.add_row(
+        "Unresolved Relationship Keys",
+        f"[{'red' if report.unresolved_relationships else 'green'}]{len(report.unresolved_relationships)}[/]",
+        ", ".join(f"{s}→{t}" for s, t, _ in report.unresolved_relationships[:4]),
+    )
+    summary.add_row(
+        "Unresolved Relational Pronouns",
+        f"[{'yellow' if report.unresolved_relational_pronouns else 'green'}]{len(report.unresolved_relational_pronouns)}[/]",
+        ", ".join(f"{s}→{t}" for s, t, _ in report.unresolved_relational_pronouns[:4]),
+    )
+    summary.add_row(
+        "Asymmetric Relationships",
+        str(len(report.asymmetric_relationships)),
+        ", ".join(f"{s}→{t} ({l})" for s, t, l in report.asymmetric_relationships[:3]),
+    )
+    summary.add_row(
+        "Potentially Inverted Pairs",
+        f"[{'red' if report.potentially_inverted_pairs else 'green'}]{len(report.potentially_inverted_pairs)}[/]",
+        ", ".join(f"{a}↔{b} ({l1}/{l2})" for a, b, l1, l2 in report.potentially_inverted_pairs[:3]),
+    )
+    summary.add_row(
+        "Character/Glossary Overlaps",
+        f"[{'yellow' if report.character_glossary_overlaps else 'green'}]{len(report.character_glossary_overlaps)}[/]",
+        ", ".join(f"{s}→{t}" for s, t, _ in report.character_glossary_overlaps[:4]),
+    )
+    summary.add_row(
+        "Generic/Mob Character Candidates",
+        str(len(report.generic_mob_candidates)),
+        ", ".join(n for n, _ in report.generic_mob_candidates[:4]),
+    )
+    console.print(Panel(summary, border_style="cyan", padding=(1, 1)))
+
+
+def cmd_repair_bible(args: argparse.Namespace) -> None:
+    """Safely normalize NovelBible relationship keys, deduplicate entries, and remove character-glossary overlaps."""
+    from rich.panel import Panel
+    from rich.table import Table
+    from nousetsu.storage.bible_audit import repair_bible
+
+    project_dir = getattr(args, "project_dir", None)
+    dry_run = getattr(args, "dry_run", False)
+    repo = NovelRepository(project_dir) if project_dir else NovelRepository()
+
+    res = repair_bible(repo, dry_run=dry_run)
+    tbl = Table(title=f"Novel Bible Repair ({'DRY RUN' if dry_run else 'APPLIED'})", show_header=True, header_style="bold magenta")
+    tbl.add_column("Metric", style="bold")
+    tbl.add_column("Before", justify="right")
+    tbl.add_column("After", justify="right", style="bold green")
+
+    tbl.add_row("Characters", str(res.before.total_characters), str(res.after.total_characters))
+    tbl.add_row("Glossary Terms", str(res.before.total_glossary), str(res.after.total_glossary))
+    tbl.add_row("Unresolved Relationships", str(len(res.before.unresolved_relationships)), str(len(res.after.unresolved_relationships)))
+    tbl.add_row("Unresolved Relational Pronouns", str(len(res.before.unresolved_relational_pronouns)), str(len(res.after.unresolved_relational_pronouns)))
+    tbl.add_row("Character/Glossary Overlaps", str(len(res.before.character_glossary_overlaps)), str(len(res.after.character_glossary_overlaps)))
+
+    subtitle = "[yellow]Dry run preview — no files modified.[/]" if dry_run else f"[bold green]✓ Saved! Backup: {res.backup_path or 'N/A'}[/]"
+    console.print(Panel(tbl, subtitle=subtitle, border_style="green", padding=(1, 1)))
+
+
 def cmd_tui(args: argparse.Namespace) -> None:
     project_dir = getattr(args, "project_dir", None)
     repo = NovelRepository(project_dir) if project_dir else NovelRepository()
@@ -1429,6 +1507,15 @@ def main() -> None:
     p_repair_order.add_argument("--mode", choices=["reindex", "reset-translation"], default="reindex", help="reindex: preserve & rename existing translations; reset-translation: fix raw files and archive/reset translation state")
     p_repair_order.add_argument("--dry-run", action="store_true", help="Preview order repair changes without modifying disk")
 
+    # audit-bible
+    p_audit_bible = subparsers.add_parser("audit-bible", help="Run a read-only diagnostic health audit on NovelBible characters, glossary, and relationship graph")
+    p_audit_bible.add_argument("--project-dir", "-p", default=None, help="Root folder of novel project")
+
+    # repair-bible
+    p_repair_bible = subparsers.add_parser("repair-bible", help="Safely normalize NovelBible relationship keys, deduplicate entries, and prune character-glossary overlaps")
+    p_repair_bible.add_argument("--project-dir", "-p", default=None, help="Root folder of novel project")
+    p_repair_bible.add_argument("--dry-run", action="store_true", help="Preview Bible repairs without writing changes to disk")
+
     # import
     p_import = subparsers.add_parser("import", help="Import and extract chapters & illustrations from an EPUB or PDF novel file")
     p_import.add_argument("file", help="Path to .epub or .pdf novel file")
@@ -1485,6 +1572,10 @@ def main() -> None:
         cmd_realign_chapters(args)
     elif args.command == "repair-order":
         cmd_repair_order(args)
+    elif args.command == "audit-bible":
+        cmd_audit_bible(args)
+    elif args.command == "repair-bible":
+        cmd_repair_bible(args)
     elif args.command == "import":
         cmd_import(args)
     elif args.command == "export":

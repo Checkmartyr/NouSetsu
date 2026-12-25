@@ -23,9 +23,9 @@ CHRONICLER_SKILLS: List[AgentSkill] = [
         title="Character Condition, Injury & Revelation Tracker",
         description="Records physical injuries, psychological trauma, secrets revealed, and relationship milestones.",
         content="""### Character Status & Condition Directives:
-- Note physical traumas, poisonings, lost limbs, or lingering debuffs that carry over into subsequent chapters.
-- Document critical character revelations: true identities uncovered, confessions of love or betrayal, and lineage truths.
-- Summarize changes in interpersonal relationships to keep future chapter voice and pronoun resolution accurate.""",
+- Note physical traumas, poisonings, lost limbs, captures, or lingering debuffs in both `character_state_changes` and each affected character's `status` field.
+- Record cultivation breakthroughs, rank promotions, or level gains in each affected character's `power_level` field.
+- Document critical character revelations (true identities, confessions, betrayals) and update directed `relationships` (`Target -> what target is to subject`) and `pronouns.relational` consistently using canonical character names.""",
         languages=["all"],
         genres=["all"],
         priority=95,

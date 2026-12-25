@@ -314,6 +314,10 @@ class GeminiInteractionsChatModel(BaseChatModel):
             gen_config["temperature"] = self.temperature
         if stop:
             gen_config["stop_sequences"] = stop
+        if kwargs.get("response_mime_type"):
+            gen_config["response_mime_type"] = kwargs["response_mime_type"]
+        if kwargs.get("response_schema"):
+            gen_config["response_schema"] = kwargs["response_schema"]
 
         # Configure thinking parameters directly in generation_config
         # Google Interactions API (/v1beta/interactions) strictly uses generation_config["thinking_level"]
@@ -367,14 +371,35 @@ class GeminiInteractionsChatModel(BaseChatModel):
         include_raw: bool = False,
         **kwargs: Any
     ) -> Any:
-        """Return a Runnable producing structured output conforming to the schema."""
+        """Return a Runnable producing structured output conforming to the schema.
+
+        Attempts native JSON MIME enforcement (`response_mime_type='application/json'`)
+        with automatic fallback to plain prompt-driven JSON if a model/endpoint rejects it.
+        """
         from langchain_core.output_parsers import PydanticOutputParser
         from langchain_core.runnables import RunnableLambda
 
         parser = PydanticOutputParser(pydantic_object=schema)
 
         def _invoke_structured(input_data: Any) -> Any:
-            ai_msg = self.invoke(input_data, **kwargs)
+            call_kwargs = dict(kwargs)
+            is_gemma = "gemma" in (self.model_name or "").lower()
+            if not is_gemma and "response_mime_type" not in call_kwargs:
+                try:
+                    ai_msg = self.invoke(input_data, response_mime_type="application/json", **call_kwargs)
+                except Exception as mime_err:
+                    err_s = str(mime_err).lower()
+                    if any(tok in err_s for tok in ("400", "invalid", "unsupported", "mime", "schema")):
+                        logger.debug(
+                            "Interactions API rejected response_mime_type for '%s' (%s); retrying plain JSON.",
+                            self.model_name,
+                            mime_err,
+                        )
+                        ai_msg = self.invoke(input_data, **call_kwargs)
+                    else:
+                        raise
+            else:
+                ai_msg = self.invoke(input_data, **call_kwargs)
             try:
                 parsed = parser.parse(ai_msg.content)
                 err = None

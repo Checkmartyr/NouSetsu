@@ -149,9 +149,13 @@ class TestBibleSanitizer:
         assert len(sanitized.glossary) == 1
         assert sanitized.glossary[0].source == "王宮"
 
-        # Milestones deduplicated & translated
+        # Milestones deduplicated while preserving English internal memory by default
         assert len(sanitized.active_arc.key_milestones) == 2
-        assert "การกลับชาติมาเกิดเสร็จสมบูรณ์" in sanitized.active_arc.key_milestones
+        assert "Reincarnation complete" in sanitized.active_arc.key_milestones
+
+        # Opt-in legacy migration still translates historical milestones when explicitly enabled
+        legacy_sanitized = sanitize_bible(bible.model_copy(deep=True), use_legacy_migrations=True)
+        assert "การกลับชาติมาเกิดเสร็จสมบูรณ์" in legacy_sanitized.active_arc.key_milestones
 
     def test_clean_voice_description(self):
         assert clean_voice_description("Elegant and gentle (High-class lady)", "Thai") == "สุภาพ อ่อนโยน สง่างามแบบสตรีชนชั้นสูง"
@@ -174,7 +178,7 @@ class TestBibleSanitizer:
         c_name = CharacterProfile(
             name="เคลาส์",
             original_name="クラウス",
-            aliases=["ท่านเคานต์"],
+            aliases=["เคานต์เอเลคซิล", "ท่านเคานต์"],
             role="supporting",
             gender="male",
         )
@@ -186,6 +190,23 @@ class TestBibleSanitizer:
         assert res.original_name == "クラウス"
         assert "เคานต์เอเลคซิล" in res.aliases
         assert "エレクシル伯爵" in res.aliases
+
+    def test_unrelated_counts_do_not_erroneously_merge(self):
+        c1 = CharacterProfile(
+            name="เคานต์ไบรอัน",
+            original_name="ブライアン伯爵",
+            role="supporting",
+            gender="male",
+        )
+        c2 = CharacterProfile(
+            name="เคานต์เฮรอน",
+            original_name="ヘロン伯爵",
+            aliases=["ท่านเคานต์"],
+            role="supporting",
+            gender="male",
+        )
+        merged = deduplicate_characters([c1, c2], source_lang="Japanese")
+        assert len(merged) == 2
 
     def test_disentangle_and_prevent_merging_family_members(self):
         composite = CharacterProfile(

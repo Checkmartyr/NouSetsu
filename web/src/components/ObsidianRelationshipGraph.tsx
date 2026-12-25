@@ -239,7 +239,15 @@ interface ObsidianRelationshipGraphProps {
   onOpenDossier?: (index: number) => void;
 }
 
-const normalize = (name: string) => name.trim().toLocaleLowerCase();
+const normalize = (name: string) => name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+// Strip Thai diacritics/tone marks and collapse short/long vowel pairs for unique phonetic fallback
+const normalizeThaiPhonetic = (name: string) =>
+  normalize(name)
+    .replace(/[\u0e47-\u0e4e]/g, '')
+    .replace(/\u0e39/g, '\u0e38')
+    .replace(/\u0e35/g, '\u0e34')
+    .replace(/\u0e37/g, '\u0e36')
+    .replace(/\u0e32/g, '\u0e30');
 const endpointId = (endpoint: string | GraphNode) => typeof endpoint === 'string' ? endpoint : endpoint.id;
 const roleColors: Record<string, string> = {
   protagonist: '#d9a05b', antagonist: '#cf6659', supporting: '#8b9bb4', mentor: '#b0a89f', minor: '#857d75',
@@ -248,14 +256,27 @@ const categories = ['family', 'rival', 'ally', 'mentor', 'acquaintance'] as cons
 const categoryNames = { family: 'Family & Bond', rival: 'Rival & Hostile', ally: 'Ally & Friend', mentor: 'Mentor & Order', acquaintance: 'Acquaintance' };
 const categoryColors = { family: '#e699b8', rival: '#cf6659', ally: '#7fa678', mentor: '#d9a05b', acquaintance: '#8b9bb4' };
 
-// Resolve exact identities before aliases; ambiguous aliases stay unresolved.
+// Resolve exact identities before aliases, with unique Thai phonetic fallback; ambiguous keys stay unresolved.
 export function resolveCharacterIndex(characters: BibleCharacter[], name: string): number {
   const key = normalize(name);
+  if (!key) return -1;
   const exact = characters.map((c, i) => ({ c, i })).filter(({ c }) => normalize(c.name) === key || normalize(c.original_name) === key);
   if (exact.length === 1) return exact[0].i;
   if (exact.length > 1) return -1;
   const aliases = characters.map((c, i) => ({ c, i })).filter(({ c }) => c.aliases?.some(a => normalize(a) === key));
-  return aliases.length === 1 ? aliases[0].i : -1;
+  if (aliases.length === 1) return aliases[0].i;
+  if (aliases.length > 1) return -1;
+  const phonKey = normalizeThaiPhonetic(name);
+  if (phonKey.length >= 3) {
+    const phonMatches = characters
+      .map((c, i) => ({ c, i }))
+      .filter(({ c }) =>
+        normalizeThaiPhonetic(c.name) === phonKey ||
+        Boolean(c.aliases?.some(a => normalizeThaiPhonetic(a) === phonKey))
+      );
+    if (phonMatches.length === 1) return phonMatches[0].i;
+  }
+  return -1;
 }
 
 export function buildRelationshipNetwork(characters: BibleCharacter[]) {
@@ -426,6 +447,29 @@ export const ObsidianRelationshipGraph: React.FC<ObsidianRelationshipGraphProps>
       if (a.id === b.id) ctx.arc(a.x + 22, a.y - 22, 26, 0, 2 * Math.PI);
       else ctx.lineTo(b.x, b.y);
       ctx.stroke();
+      if (active && a.id !== b.id) {
+        // Draw directional arrowhead(s) on focused edges so A -> B direction is visually explicit
+        const drawArrow = (fromNode: GraphNode, toNode: GraphNode, color: string) => {
+          const angle = Math.atan2(toNode.y - fromNode.y, toNode.x - fromNode.x);
+          const tipX = toNode.x - Math.cos(angle) * (toNode.radius + 3 / cam.zoom);
+          const tipY = toNode.y - Math.sin(angle) * (toNode.radius + 3 / cam.zoom);
+          const headLen = 8 / cam.zoom;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(tipX - headLen * Math.cos(angle - Math.PI / 6), tipY - headLen * Math.sin(angle - Math.PI / 6));
+          ctx.lineTo(tipX - headLen * Math.cos(angle + Math.PI / 6), tipY - headLen * Math.sin(angle + Math.PI / 6));
+          ctx.closePath();
+          ctx.fill();
+        };
+        l.records.forEach(r => {
+          const fNode = byId.get(r.from);
+          const tNode = byId.get(r.to);
+          if (fNode && tNode && fNode.id !== tNode.id) {
+            drawArrow(fNode, tNode, r.categoryInfo.color);
+          }
+        });
+      }
       if (active) {
         const text = l.records.map(r => r.relation).join(' / ');
         const label = text.length > 30 ? text.slice(0, 29) + '…' : text;

@@ -67,6 +67,18 @@ def format_character_roster(
             label = "Voice & Tone" if agent_role != "extractor" else "Voice"
             lines.append(f"  * {label}: {voice_str}")
 
+        # 2b. Status & Power Level (when tracked)
+        if agent_role in ("drafter", "chronicler", "critic"):
+            status_val = (getattr(c, "status", "") or "").strip()
+            power_val = (getattr(c, "power_level", "") or "").strip()
+            meta_bits = []
+            if status_val:
+                meta_bits.append(f"Status: {status_val}")
+            if power_val:
+                meta_bits.append(f"Power/Rank: {power_val}")
+            if meta_bits:
+                lines.append(f"  * State: {' | '.join(meta_bits)}")
+
         # 3. Base Pronouns (Zero-Anaphora Subject Resolution)
         has_pronouns = c.pronouns and (c.pronouns.source or c.pronouns.target)
         if has_pronouns:
@@ -103,13 +115,16 @@ def format_character_roster(
                 lines.append(f"  * {heading}")
                 lines.extend(rel_items)
 
-        # 5. Social Bonds & Relationships
+        # 5. Social Bonds & Relationships (explicitly directed: Target is <bond> to <c.name>)
         if agent_role in ("drafter", "critic", "chronicler", "polisher") and c.relationships:
             bonds: List[str] = []
             for other_name, bond in c.relationships.items():
                 bonds.append(f"{other_name} ({bond})")
             if bonds:
-                lines.append(f"  * Relationships: {', '.join(bonds)}")
+                if agent_role == "chronicler":
+                    lines.append(f"  * Relationships (who each person is to {c.name}): {', '.join(bonds)}")
+                else:
+                    lines.append(f"  * Relationships: {', '.join(bonds)}")
 
         # 6. Aliases & Titles
         if c.aliases:

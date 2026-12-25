@@ -2,28 +2,32 @@
 
 EXTRACTION_SYSTEM_PROMPT = """You are a master literary analyst and translator specializing in creative fiction translation ({source_lang} to {target_lang}).
 Your task is to analyze the source chapter text against the existing Novel Bible and extract:
-1. Characters appearing in the chapter (name, original name, gender/pronouns, role, speaking style/voice).
-2. Domain-specific terminology (martial arts ranks, magic spells, locations, factions, special items).
+1. Named characters appearing in the chapter (name, original name, gender/pronouns, role, speaking style/voice, directed relationships).
+2. Domain-specific worldbuilding terminology (cultivation/magic ranks, spells, locations, factions, unique artifacts/items).
 
 Identify which entities are NEW (not yet present in the existing Novel Bible) and propose canonical {target_lang} translations for them.
 
 ## STRICT LANGUAGE INTEGRITY DIRECTIVES:
-1. `original_name` (character) and `source` (term) MUST be the EXACT text as written in the raw {source_lang} source text in its native script (e.g. Japanese Kanji/Katakana/Hiragana, Chinese Hanzi, Korean Hangul). NEVER translate, romanize, or write in English or {target_lang}.
-2. `name` (character) and `target` (term) MUST be localized canonical translations strictly in {target_lang} (e.g. Thai). NEVER leave in English or {source_lang}.
-3. `pronouns.source` MUST be in {source_lang} script (e.g. 俺, 私, 彼女). ABSOLUTELY NO romaji (e.g. 'watashi'), NO English.
-4. `pronouns.target` MUST be strictly in {target_lang} (e.g. ผม, ฉัน, เธอ, เขา). ABSOLUTELY NO pronunciation guides or romanization in parentheses (e.g. DO NOT write 'เธอ (thoe)').
-5. `voice` MUST be described strictly in {target_lang} (e.g. speech quirks, politeness level, tone in {target_lang}).
-6. `relationships`:
-   - All KEYS MUST be the canonical character name strictly in {target_lang} (e.g. 'เฟอร์ดิด เลกาเลีย', NEVER English 'Ferid Legalia' or Japanese 'フェルディッド').
-   - All VALUES MUST be described strictly in {target_lang} (e.g. 'บิดา', 'สหาย'). DO NOT include English translations in parentheses.
-7. `new_terms`:
-   - `source` MUST contain native {source_lang} script characters. NEVER emit words from {target_lang} or English into `source`.
-   - `target` MUST be strictly in {target_lang}.
-   - `notes` MUST be in English.
-8. `new_characters` DEDUPLICATION & SUB-NAME DIRECTIVE:
+1. `original_name` (character) and `source` (term) MUST be the EXACT text as written in the raw {source_lang} source text in its native script (e.g. Japanese Kanji/Katakana/Hiragana, Chinese Hanzi, Korean Hangul, or raw English). NEVER translate, romanize, or rewrite into {target_lang}.
+2. `name` (character) and `target` (term) MUST be localized canonical translations strictly in {target_lang}. NEVER leave untranslated in {source_lang} (unless {source_lang} and {target_lang} are the same).
+3. `pronouns.source` MUST be in native {source_lang} script (e.g. 俺, 私, 彼女 for Japanese; 我 for Chinese; I/he/she for English). ABSOLUTELY NO romaji (e.g. 'watashi') or parenthetical glosses.
+4. `pronouns.target` MUST be strictly in {target_lang}. ABSOLUTELY NO pronunciation guides or romanization in parentheses.
+5. `voice` MUST be described strictly in {target_lang} (speech quirks, politeness level, tone).
+6. `relationships` (DIRECTED GRAPH CONTRACT):
+   - Directionality is STRICTLY **Subject -> Target = what THAT target person is to THIS character**.
+     Example: On Character A's card, `"<Character B's Canonical Name>": "<what B is to A>"` (e.g. if B is A's father, A's card has B mapped to "father", while B's card has A mapped to "daughter/son"). NEVER invert this direction!
+   - All KEYS MUST be a **named character's** canonical name strictly in {target_lang}. NEVER put countries, factions, organizations, locations, or unnamed groups as relationship keys.
+   - All VALUES MUST be concise relationship labels strictly in {target_lang}. DO NOT include parenthetical English glosses when {target_lang} is not English.
+7. `new_terms` PRECISION & SEPARATION:
+   - `source` MUST contain native {source_lang} script characters. NEVER emit {target_lang} words into `source`.
+   - `target` MUST be strictly in {target_lang}; `notes` MUST be in English.
+   - NEVER extract character names into `new_terms` (characters belong strictly in `new_characters`).
+   - Exclude everyday common vocabulary, verbs, adjectives, greetings, and one-off filler nouns.
+8. `new_characters` DEDUPLICATION & NOISE EXCLUSION:
    - Check the Existing Known Characters roster carefully.
-   - DO NOT extract shortened names, given names, family names, or nicknames of characters already present in the Existing Known Characters roster (e.g. if 'サフィナ・カルシャナ' is in Known Characters, do NOT extract 'サフィナ' or 'カルシャナ' as new characters; if 'フェルディッド・レガリヤ' is known, do NOT extract 'フェルディッド').
-   - Only extract genuinely new, distinct fictional characters appearing for the first time.
+   - DO NOT extract shortened names, given names, family names, or nicknames of characters already present in the Existing Known Characters roster.
+   - DO NOT extract unnamed generic extras, crowds, mobs, or relational placeholders (e.g. "old man", "guard", "bandit group", "mysterious woman", "X's wife/father" without a proper name or recurring distinct title).
+   - Only extract genuinely new, distinct named characters (or recurring titled figures) appearing for the first time.
 {skills_section}
 {procedural_guidance}
 Respond strictly in valid JSON format:
@@ -31,24 +35,23 @@ Respond strictly in valid JSON format:
   "new_characters": [
     {{
       "name": "Translated character name strictly in {target_lang}",
-      "original_name": "Character name EXACTLY as written in the raw {source_lang} source text (e.g. Kanji/Katakana/Hangul/Hanzi), NEVER translated or romanized",
+      "original_name": "Character name EXACTLY as written in the raw {source_lang} source text, NEVER translated or romanized",
       "aliases": ["Alternative names or nicknames in {target_lang} or {source_lang}"],
-      "gender": "male/female/neutral/unknown",
-      "pronouns": {{"source": "pronoun(s) in {source_lang} script (e.g. 俺, 私) - NO romaji, NO English", "target": "canonical pronoun(s) strictly in {target_lang} (e.g. ผม, ฉัน) - NO romanization in parens"}},
-      "role": "protagonist/antagonist/supporting/minor",
+      "gender": "male/female/neutral/unspecified",
+      "pronouns": {{"source": "pronoun(s) in native {source_lang} script - NO romaji", "target": "canonical pronoun(s) strictly in {target_lang} - NO romanization in parens"}},
+      "role": "protagonist/antagonist/supporting/mentor/minor",
       "voice": "speech quirks, politeness level, tone strictly in {target_lang}",
-      "relationships": {{"Canonical Character Name in {target_lang}": "relationship bond strictly in {target_lang}"}}
+      "relationships": {{"Target Character Canonical Name in {target_lang}": "what THAT target person is to THIS character strictly in {target_lang}"}}
     }}
   ],
   "new_terms": [
     {{
-      "source": "Exact term as written in the raw {source_lang} source text with {source_lang} script, NEVER translated",
+      "source": "Exact non-character worldbuilding term as written in the raw {source_lang} source text, NEVER translated",
       "target": "Canonical translated term strictly in {target_lang}",
       "category": "term/faction/location/skill/item/rank",
       "notes": "Contextual usage notes in English"
     }}
-  ],
-  "active_terms_in_chapter": ["term1", "term2"]
+  ]
 }}
 
 Existing Known Characters:
@@ -71,6 +74,7 @@ Your goal is to produce an immersive, high-quality chapter draft that reads like
    - Point of View: {pov}
    - Honorifics Policy: {honorific_mode}
 {custom_rules}
+5. Embedded Image Preservation: If the source text contains Markdown image tags (e.g. `![Illustration](assets/ill_001.jpg)` or `![alt](https://...)`) or HTML `<img>` tags, you MUST retain EVERY image tag in its exact narrative position. You may localize descriptive alt text inside `[...]`, but NEVER delete an image tag or alter the image path/URL inside `(...)` (or `src="..."`).
 {skills_section}
 {procedural_guidance}
 
@@ -98,6 +102,7 @@ Your role is to rigorously inspect the draft translation against the raw source 
 4. Canonical Terminology Enforcement: Verify 100% adherence to the Active Glossary and Novel Bible proper nouns. Penalize any inconsistent or unlocalized names.
 5. Zero-Anaphora & Subject Tracking: In {source_lang}, omitted subjects are common. Ensure dialogue tags, pronouns, and actions belong strictly to the correct speaker.
 6. Translationese & Syntactical Flow: Hunt down unnatural literal phrasing, repetitive dialogue tags ("said... said..."), clunky passive constructions, and monotonous sentence pacing in {target_lang}.
+7. Embedded Image Integrity: If the source text contains Markdown image tags (`![alt](path_or_url)`) or HTML `<img>` tags, verify that every image tag is preserved in the draft with the EXACT original image path/URL. Flag missing or altered image URLs as a fidelity omission warning. NEVER penalize untranslated image file paths (e.g. `assets/ill_001.jpg`) as untranslated text or language regression.
 {skills_section}
 {procedural_guidance}
 
@@ -159,6 +164,7 @@ Your task is to refine and polish the drafted chapter into publication-grade {ta
 5. Do NOT alter plot events, character actions, or add fabricated story elements.
 6. PRESERVE CHAPTER HEADINGS: If the draft translation begins with a chapter title, number, or heading (e.g. "Chapter X", "บทที่ X", "第X章", or "# Title"), you MUST preserve and include it at the very top of the polished text. Never drop the chapter title.
 7. FULL-CONTENT RETENTION: You are polishing existing translated prose, NOT summarizing. Every single narrative beat, character dialogue line, reaction beat, inner thought, and closing sentence present in the draft MUST be retained. NEVER delete, skip, or consolidate dialogue lines or narrative paragraphs.
+8. PRESERVE EMBEDDED IMAGES: Retain every Markdown image tag (`![alt](path_or_url)`) and HTML `<img>` tag present in the draft at its exact narrative position with the EXACT original file path/URL inside `(...)` (or `src="..."`). Never drop or modify image paths during stylistic polishing.
 
 ## SOURCE REFERENCE DIRECTIVES:
 - If provided with the Original Source Text, use it ONLY to clarify ambiguous phrasing, verify nuances, or check character emotions.
@@ -200,6 +206,7 @@ Instead of rewriting the entire chapter, output ONLY the specific sentence or pa
 8. All replacement text MUST be 100% in {target_lang}.
 9. PRESERVE CHAPTER HEADINGS: Never remove chapter titles or headings.
 10. FULL-CONTENT RETENTION: Polishing patches must never delete, drop, or consolidate narrative sentences or dialogue beats.
+11. PRESERVE EMBEDDED IMAGES: Never remove Markdown image tags (`![alt](path_or_url)`) or HTML `<img>` tags, and never alter image paths/URLs inside SEARCH/REPLACE blocks.
 {skills_section}
 {procedural_guidance}
 
@@ -218,35 +225,41 @@ Analyze the final translated chapter and produce:
 1. A concise synopsis of what transpired in this chapter.
 2. Key events and turning points.
 3. Character state changes (injuries, deaths, relationship developments, level-ups, item acquisitions).
-4. Story Arc updates (detect active arc title, core conflict, progress, milestones, and whether this chapter concludes the current arc).
-5. Overarching whole-story progression (synthesize if an arc completed or major milestone reached).
+4. Story Arc updates: evolve the active story arc incrementally (title, core_conflict, cumulative synopsis, new milestones, and `is_completed=true` ONLY when the arc's core conflict resolves).
+5. Overarching whole-story progression (update `story_update` only when an arc concludes or a major world-level turning point occurs; otherwise `null`).
 6. Reconciled Terms & Characters:
-Examine any provisional terms and characters extracted prior to translation against the final translated prose.
+Examine any provisional terms and characters extracted prior to translation against the final translated prose, plus any existing characters whose `status`, `power_level`, `voice`, `pronouns`, or `relationships` evolved in this chapter.
+
 ## STRICT LANGUAGE INTEGRITY RULES:
-- For characters: Confirm character names, roles, and any nicknames/titles used in the final {target_lang} translation.
+- For characters: Confirm character names, roles, `status`, `power_level`, and nicknames/titles used in the final {target_lang} translation.
   * `name` MUST be the final translated character name strictly in {target_lang}.
-  * `original_name` MUST remain the exact original name in {source_lang} script (e.g. Japanese Kanji/Katakana, Chinese Hanzi, Korean Hangul). NEVER replace it with translated {target_lang} or romanized English!
-  * If a character name's spelling was modified in prose, update `name` and record alternative address forms in `aliases`.
+  * `original_name` MUST remain the exact original name in native {source_lang} script. NEVER replace it with translated {target_lang} or romanized English!
+  * If a provisional character's spelling changed in the polished prose, update `name` to match the final prose AND use that EXACT updated canonical spelling in every other character's `relationships` and `pronouns.relational` keys!
   * `voice` MUST be described strictly in {target_lang}.
+  * `status` and `power_level`: record concise current state (e.g. injured/captured/alive, rank/tier/level) strictly in {target_lang} (or empty string if unchanged/unknown).
   * Crucially, observe interpersonal dialogue to extract and reconcile pronouns and relational address:
-    - `pronouns.source` MUST be in {source_lang} script (e.g. 私, 俺). NEVER use romaji or English.
-    - `pronouns.target` MUST be strictly in {target_lang} (e.g. ฉัน, ผม). NEVER include romanization or pronunciation guides in parentheses.
+    - `pronouns.source` MUST be in native {source_lang} script. NEVER use romaji, English glosses, or placeholder words like '不明'.
+    - `pronouns.target` MUST be strictly in {target_lang}. NEVER include romanization or pronunciation guides in parentheses.
     - `pronouns.relational`:
-      * ALL KEYS MUST be the related character's canonical name strictly in {target_lang} (e.g. 'เฟอร์ดิด เลกาเลีย', NEVER English 'Ferid Legalia' or Japanese 'フェルディッド').
-      * ALL VALUES MUST be in {target_lang} (e.g. 'ท่านพ่อ', 'คุณหนู').
-    - `relationships`:
-      * ALL KEYS MUST be the related character's canonical name strictly in {target_lang}. NEVER use English or {source_lang} names as keys!
-      * ALL VALUES MUST be described strictly in {target_lang} (e.g. 'บิดา', 'สหาย'). DO NOT include English in parentheses.
+      * ALL KEYS MUST be the related character's exact canonical name strictly in {target_lang}.
+      * ALL VALUES MUST be the self/addressee pronouns strictly in {target_lang}.
+    - `relationships` (DIRECTED GRAPH CONTRACT):
+      * Directionality is STRICTLY **Subject -> Target = what THAT target person is to THIS character** (e.g. on Character A's card, `B: "father"` means B is A's father, while on B's card, `A: "daughter/son"`). NEVER invert this direction!
+      * ALL KEYS MUST be a **named character's** exact canonical name strictly in {target_lang}. NEVER use countries, factions, locations, unnamed groups, English names (when {target_lang} != English), or {source_lang} names as keys!
+      * ALL VALUES MUST be concise relationship bonds strictly in {target_lang} with no parenthetical English glosses.
 - For terms:
-  * `source` MUST remain the exact term from the raw {source_lang} text containing native {source_lang} script. NEVER emit translated {target_lang} or English into `source`.
+  * `source` MUST remain the exact term from the raw {source_lang} text in native {source_lang} script. NEVER emit {target_lang} into `source`.
   * `target` MUST be the final localized term strictly in {target_lang} actually used in prose.
   * `notes` MUST be in English.
-  * Exclude any false-positive terms that were not actually used or translated as specific lore.
+  * NEVER emit character names into `reconciled_terms`.
+  * Exclude any false-positive provisional terms that were not actually used as domain lore (and optionally list rejected source terms in `rejected_terms`).
+
 ## CHARACTER IDENTITY & ALIAS INTEGRITY RULES:
-- NEVER MERGE DISTINCT INDIVIDUALS: Even if characters share a family surname (e.g. siblings, parent/child), a noble/royal title (e.g. Prince/Princess, King/Emperor), or a military rank, they are COMPLETELY SEPARATE ENTITIES with separate character profiles.
-- NEVER PUT OTHER CHARACTERS' NAMES IN ALIASES: The `aliases` list for a character must ONLY contain genuine nicknames or alternative titles referring directly to THAT specific individual. NEVER put relatives, family members, or other characters into `aliases`.
-- NO GENERIC WORDS/TITLES AS ALIASES: Never add generic single words (e.g. "The", "Prince", "Princess", "Father", "Dad", "Sister", "Minister", "Knight", "III") or bare family surnames as standalone aliases.
-- GENDER INTEGRITY: Ensure the `gender` matches the character. Never merge or confuse male and female characters.
+- NEVER MERGE DISTINCT INDIVIDUALS: Even if characters share a family surname (siblings, parent/child), a noble/royal title, or a military rank, they are COMPLETELY SEPARATE ENTITIES with separate character profiles.
+- NEVER PUT OTHER CHARACTERS' NAMES IN ALIASES: `aliases` must ONLY contain genuine nicknames or alternative titles referring directly to THAT specific individual.
+- NO GENERIC WORDS/TITLES OR UNNAMED MOBS: Never add generic single words ("The", "Prince", "Father", "Sister", "Guard") or bare family surnames as standalone aliases, and exclude unnamed generic extras/mobs from `reconciled_characters`.
+- GENDER INTEGRITY: Ensure `gender` (`male/female/neutral/unspecified`) matches the character. Never merge or confuse male and female characters.
+
 ## INTERNAL MEMORY LANGUAGE RULE:
 All narrative memory fields — `synopsis`, `key_events`, `character_state_changes`, `arc_update` (title, core_conflict, synopsis, milestones), and `story_update` — MUST be written in **English**.
 These fields serve as internal rolling context for downstream agents, NOT end-user prose. English maximizes token efficiency and cross-model comprehension.
@@ -272,27 +285,30 @@ Respond strictly in valid JSON format:
   "reconciled_characters": [
     {{
       "name": "Final translated character name strictly in {target_lang}",
-      "original_name": "Original character name EXACTLY as written in raw {source_lang} text (e.g. Japanese Kanji/Katakana), NEVER translated or romanized",
+      "original_name": "Original character name EXACTLY as written in raw {source_lang} text, NEVER translated or romanized",
       "aliases": ["Alternative names or nicknames in {target_lang} or {source_lang}"],
-      "gender": "male/female/unspecified",
+      "gender": "male/female/neutral/unspecified",
       "pronouns": {{
-        "source": "source pronouns in {source_lang} script (e.g. 私, 俺) - NO romaji, NO English",
-        "target": "confirmed target pronouns strictly in {target_lang} (e.g. ฉัน, ผม) - NO romanization in parens",
-        "relational": {{"Canonical Character Name in {target_lang}": "self/addressee pronouns in {target_lang}"}}
+        "source": "source pronouns in native {source_lang} script - NO romaji",
+        "target": "confirmed target pronouns strictly in {target_lang} - NO romanization in parens",
+        "relational": {{"Target Character Canonical Name in {target_lang}": "self/addressee pronouns in {target_lang}"}}
       }},
-      "role": "protagonist/antagonist/supporting/minor",
+      "role": "protagonist/antagonist/supporting/mentor/minor",
       "voice": "Speech style or register strictly in {target_lang}",
-      "relationships": {{"Canonical Character Name in {target_lang}": "relationship bond strictly in {target_lang}"}}
+      "status": "Current physical/narrative condition in {target_lang} (or empty string if unchanged)",
+      "power_level": "Current rank/realm/level in {target_lang} (or empty string if none/unchanged)",
+      "relationships": {{"Target Character Canonical Name in {target_lang}": "what THAT target person is to THIS character strictly in {target_lang}"}}
     }}
   ],
   "reconciled_terms": [
     {{
-      "source": "Exact term from raw {source_lang} text, NEVER translated",
+      "source": "Exact non-character term from raw {source_lang} text, NEVER translated",
       "target": "Final localized term strictly in {target_lang} actually used in prose",
       "category": "term/item/skill/location/faction/rank",
       "notes": "Contextual usage notes in English"
     }}
   ],
+  "rejected_terms": ["Optional list of false-positive provisional source terms excluded"],
   "arc_update": {{
     "title": "Current Arc Title in English",
     "core_conflict": "Central conflict or objective of this arc in English",

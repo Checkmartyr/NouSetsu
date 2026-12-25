@@ -17,6 +17,7 @@ from nousetsu.prompts.templates import EXTRACTION_SYSTEM_PROMPT
 from nousetsu.skills.registry import SkillRegistry
 from nousetsu.utils.character_filter import filter_characters_for_scene
 from nousetsu.utils.glossary_filter import filter_glossary_for_scene
+from nousetsu.utils.image_preservation import strip_image_tags
 from nousetsu.utils.translation_fallback import (
     bisect_text,
     can_subdivide_text,
@@ -96,6 +97,11 @@ class EntityExtractorAgent:
         total_chunks: int = 1,
         enable_filtering: Optional[bool] = None,
     ) -> Tuple[List[CharacterProfile], List[GlossaryItem], List[str]]:
+        clean_text = strip_image_tags(text)
+        if not clean_text or not clean_text.strip():
+            self.last_usage = TokenUsage()
+            return [], [], []
+
         all_chars = list(bible.characters) + (known_characters or [])
         all_gloss = list(bible.glossary) + (known_glossary or [])
 
@@ -103,13 +109,13 @@ class EntityExtractorAgent:
         if should_filter:
             active_chars = filter_characters_for_scene(
                 all_chars,
-                source_text=text,
+                source_text=clean_text,
                 fallback_on_empty=False,
                 max_characters=0
             )
             active_gloss = filter_glossary_for_scene(
                 all_gloss,
-                source_text=text,
+                source_text=clean_text,
                 fallback_on_empty=False
             )
         else:
@@ -146,7 +152,7 @@ class EntityExtractorAgent:
         )
 
         tracker = prompt_tracker or getattr(self, "prompt_tracker", None)
-        user_msg = f"Extract fictional characters, factions, and world terminology from this novel excerpt:\n{text[:100000]}"
+        user_msg = f"Extract fictional characters, factions, and world terminology from this novel excerpt:\n{clean_text[:100000]}"
         t0 = time.time()
 
         # Analytical task framing to avoid AI safety false positives on novel excerpts
@@ -283,6 +289,35 @@ class EntityExtractorAgent:
                     continue
             filtered_new_chars.append(c)
         new_chars = filtered_new_chars
+
+        # Deduplicate extracted terms against existing Bible glossary, chunk-local glossary, and character roster
+        known_term_sources = {
+            g.source.strip().lower()
+            for g in (known_glossary or [])
+            if g.source and g.source.strip()
+        }
+        all_char_origs = {
+            ch.original_name.strip().lower()
+            for ch in (all_chars + new_chars)
+            if ch.original_name and ch.original_name.strip()
+        }
+        filtered_new_terms: List[GlossaryItem] = []
+        seen_batch_terms = set()
+        for t in new_terms:
+            src_clean = (t.source or "").strip()
+            tgt_clean = (t.target or "").strip()
+            if not src_clean or not tgt_clean:
+                continue
+            src_low = src_clean.lower()
+            if src_low == tgt_clean.lower():
+                continue
+            if (t.category or "").strip().lower() in ("character", "person") or src_low in all_char_origs:
+                continue
+            if bible.find_term(src_clean) is not None or src_low in known_term_sources or src_low in seen_batch_terms:
+                continue
+            seen_batch_terms.add(src_low)
+            filtered_new_terms.append(t)
+        new_terms = filtered_new_terms
 
         if tracker:
             tracker.record(

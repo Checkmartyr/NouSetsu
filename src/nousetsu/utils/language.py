@@ -23,8 +23,15 @@ def detect_language(text: str, default: Optional[str] = None) -> Optional[str]:
     if not text or not text.strip():
         return default
 
+    from nousetsu.utils.image_preservation import strip_image_tags
+
+    # Strip embedded Markdown/HTML image tags so filenames/paths never skew script detection
+    clean_text = strip_image_tags(text)
+    if not clean_text or not clean_text.strip():
+        return default
+
     # Sample up to first 8,000 characters to ensure fast, representative detection
-    sample = text[:8000]
+    sample = clean_text[:8000]
 
     # 1. Check Korean (Hangul syllables & Jamo)
     hangul_chars = re.findall(r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]", sample)
@@ -143,15 +150,21 @@ def is_genuine_language_regression(
     if source_lang.lower() == target_lang.lower():
         return False
 
-    det = detect_language(text)
+    from nousetsu.utils.image_preservation import strip_image_tags
+
+    clean_text = strip_image_tags(text)
+    if not clean_text or not clean_text.strip():
+        return False
+
+    det = detect_language(clean_text)
     if det and det.lower() == source_lang.lower():
         return True
 
     s_lower = source_lang.lower()
     t_lower = target_lang.lower()
     if s_lower in ("japanese", "chinese", "korean") and t_lower not in ("japanese", "chinese", "korean"):
-        cjk_chars = re.findall(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", text[:8000])
-        non_space_len = len("".join(text[:8000].split()))
+        cjk_chars = re.findall(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", clean_text[:8000])
+        non_space_len = len("".join(clean_text[:8000].split()))
         if non_space_len > 0 and (len(cjk_chars) / non_space_len) > 0.10:
             return True
         return False

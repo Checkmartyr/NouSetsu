@@ -1,6 +1,7 @@
 import re
 from typing import List, Optional, Set
 from nousetsu.models.bible import CharacterProfile
+from nousetsu.utils.glossary_filter import is_term_present
 
 CORE_ROLES: Set[str] = {
     "protagonist",
@@ -24,30 +25,39 @@ def filter_characters_for_scene(
     Inclusion rules:
     1. Characters with core roles (e.g. protagonist, main) are always included to safeguard
        zero-anaphora pronoun resolution where subject names are omitted in East Asian prose.
-    2. Characters whose `original_name` appears in the source or target text.
-    3. Characters whose translated `name` appears in the source or target text.
-    4. Characters whose `aliases` appear in the source or target text.
+    2. Characters whose `original_name` appears in the source or target text (script-aware).
+    3. Characters whose translated `name` appears in the source or target text (script-aware).
+    4. Characters whose `aliases` appear in the source or target text (script-aware).
 
-    Fallback:
-    If zero characters match and fallback_on_empty is True, returns the first `max_characters`
-    from the input roster to ensure the model still receives a valid character roster for
-    general scene context. If fallback_on_empty is False, returns an empty list.
+    Latin/ASCII names enforce word boundaries (`\\b`) via `is_term_present` so short names
+    like 'Al' or 'Li' do not falsely match substrings of unrelated words.
     """
     if not characters:
         return []
 
     core_roles = {r.lower() for r in always_include_roles} if always_include_roles is not None else CORE_ROLES
 
-    # Build lower-cased search corpus
-    search_corpus = ""
+    # Build raw search corpus preserving script boundaries
+    corpus_parts: List[str] = []
     if source_text and source_text.strip():
-        search_corpus += source_text.lower() + " "
+        corpus_parts.append(source_text)
     if target_text and target_text.strip():
-        search_corpus += target_text.lower()
+        corpus_parts.append(target_text)
+    search_corpus = "\n".join(corpus_parts)
 
     # If no text was provided, fallback to top characters
     if not search_corpus.strip():
         return characters[:max_characters] if fallback_on_empty else []
+
+    # Precompute target-name token frequencies to avoid matching shared words (e.g. shared surnames or 'Person')
+    from collections import Counter
+    tgt_part_counts: Counter = Counter()
+    for c in characters:
+        if c.names and c.names.target:
+            for p in (c.names.target.name, c.names.target.m_name, c.names.target.s_name):
+                p_low = (p or "").strip().lower()
+                if len(p_low) >= 2:
+                    tgt_part_counts[p_low] += 1
 
     core_matches: List[CharacterProfile] = []
     scene_matches: List[CharacterProfile] = []
@@ -61,11 +71,11 @@ def filter_characters_for_scene(
         role_lower = (c.role or "").strip().lower()
         is_core = role_lower in core_roles
 
-        # Check textual presence
+        # Check textual presence with script-aware word boundaries
         has_text_mention = False
 
-        orig = (c.original_name or "").strip().lower()
-        if orig and orig in search_corpus:
+        orig = (c.original_name or "").strip()
+        if orig and is_term_present(orig, search_corpus):
             has_text_mention = True
 
         # Check CJK / compound components of original_name (e.g. "サフィナ" from "サフィナ・カルシャナ")
@@ -73,28 +83,36 @@ def filter_characters_for_scene(
             orig_parts = re.split(r"[・·\s/_\-]+", orig)
             for part in orig_parts:
                 part_clean = part.strip()
-                if len(part_clean) >= 2 and part_clean in search_corpus:
+                if len(part_clean) >= 2 and is_term_present(part_clean, search_corpus):
                     has_text_mention = True
                     break
 
-        # Check structured name components in source language (e.g. given name or surname in source text)
-        if not has_text_mention and c.names and source_text:
-            src_n = c.names.source
-            src_corpus = source_text.lower()
-            for part in (src_n.name, src_n.m_name, src_n.s_name):
-                p_clean = (part or "").strip().lower()
-                if len(p_clean) >= 2 and p_clean in src_corpus:
+        # Check structured name components in source text, plus unique given name in target text
+        if not has_text_mention and c.names:
+            if source_text:
+                src_n = c.names.source
+                for part in (src_n.name, src_n.m_name, src_n.s_name):
+                    p_clean = (part or "").strip()
+                    if len(p_clean) >= 2 and is_term_present(p_clean, source_text):
+                        has_text_mention = True
+                        break
+            if not has_text_mention and target_text:
+                tgt_given = (c.names.target.name or "").strip()
+                if (
+                    len(tgt_given) >= 3
+                    and tgt_part_counts.get(tgt_given.lower(), 0) == 1
+                    and is_term_present(tgt_given, target_text)
+                ):
                     has_text_mention = True
-                    break
 
-        name = (c.name or "").strip().lower()
-        if not has_text_mention and name and len(name) >= 2 and name in search_corpus:
+        name = (c.name or "").strip()
+        if not has_text_mention and name and len(name) >= 2 and is_term_present(name, search_corpus):
             has_text_mention = True
 
         if not has_text_mention and c.aliases:
             for alias in c.aliases:
-                alias_clean = (alias or "").strip().lower()
-                if alias_clean and len(alias_clean) >= 2 and alias_clean in search_corpus:
+                alias_clean = (alias or "").strip()
+                if alias_clean and len(alias_clean) >= 2 and is_term_present(alias_clean, search_corpus):
                     has_text_mention = True
                     break
 

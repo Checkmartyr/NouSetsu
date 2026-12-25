@@ -801,8 +801,10 @@ class NovelRepository:
                 )
                 results.append((raw_name, self.folder_key(out_path), count))
 
-        from natsort import natsorted
-        return natsorted(results, key=lambda r: r[0])
+        return sorted(
+            results,
+            key=lambda result: Path(cfg.get_folder_path(self.root_dir, result[0])).stat().st_ctime,
+        )
 
     def folder_key(self, directory: Path) -> str:
         """Preserve volume identity relative to the project or configured external root."""
@@ -986,206 +988,43 @@ class NovelRepository:
     @_project_locked
     def update_bible_memory(
         self,
-        new_characters: List[CharacterProfile],
-        new_terms: List[GlossaryItem],
-        summary: Optional[ChapterSummary],
-        folder: Optional[str] = None
+        new_characters: Optional[List[CharacterProfile]] = None,
+        new_terms: Optional[List[GlossaryItem]] = None,
+        summary: Optional[ChapterSummary] = None,
+        folder: Optional[str] = None,
+        *,
+        provisional_characters: Optional[List[CharacterProfile]] = None,
+        provisional_terms: Optional[List[GlossaryItem]] = None,
+        reconciled_characters: Optional[List[CharacterProfile]] = None,
+        reconciled_terms: Optional[List[GlossaryItem]] = None,
+        reconciliation_completed: bool = False,
+        chapter_num: Optional[int] = None,
     ) -> NovelBible:
-        """Atomically merge new characters, glossary items, and chapter summary into Bible, evolving existing entries."""
+        """Atomically merge characters, glossary items, and chapter summary into Bible via unified BibleMerger."""
+        from nousetsu.storage.bible_merger import BibleMerger
+
         bible = self.load_bible(folder=folder)
-
-        cjk_script_re = re.compile(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]')
-        from nousetsu.storage.bible_sanitizer import _should_merge
-
-        def _cjk_dot_aliases(orig: str) -> List[str]:
-            if orig and cjk_script_re.search(orig) and ("・" in orig or "·" in orig):
-                return [p.strip() for p in re.split(r"[・·]+", orig) if is_valid_alias_string(p.strip())]
-            return []
-
-        for new_char in new_characters:
-            existing = bible.find_character(new_char.name) or bible.find_character(new_char.original_name)
-            if existing and not _should_merge(existing, new_char):
-                existing = None
-
-            if not existing:
-                for p in _cjk_dot_aliases(new_char.original_name):
-                    if p.lower() not in [a.lower() for a in new_char.aliases]:
-                        new_char.aliases.append(p)
-                bible.characters.append(new_char)
-            else:
-                # Evolve original_name only if existing is empty/Latin and new has true source script
-                if new_char.original_name and (
-                    not existing.original_name
-                    or (not cjk_script_re.search(existing.original_name) and cjk_script_re.search(new_char.original_name))
-                ):
-                    existing.original_name = new_char.original_name
-                # If new_char has a name variation, register as alias
-                if new_char.name and new_char.name.strip().lower() != existing.name.strip().lower():
-                    n_clean = new_char.name.strip()
-                    if is_valid_alias_string(n_clean) and n_clean.lower() not in [a.lower() for a in existing.aliases]:
-                        existing.aliases.append(n_clean)
-                for p in _cjk_dot_aliases(existing.original_name):
-                    if p.lower() not in [a.lower() for a in existing.aliases]:
-                        existing.aliases.append(p)
-                # Merge new aliases deduplicated and structurally validated
-                for alias in new_char.aliases:
-                    if not alias or not alias.strip():
-                        continue
-                    a_clean = alias.strip()
-                    if not is_valid_alias_string(a_clean):
-                        continue
-                    if a_clean.lower() not in [x.lower() for x in existing.aliases]:
-                        if a_clean.lower() != existing.name.strip().lower() and a_clean.lower() != existing.original_name.strip().lower():
-                            existing.aliases.append(a_clean)
-                # Evolve voice if existing was default/neutral or blank and new is informative
-                if (not existing.voice or existing.voice.lower() in ["neutral", "unspecified", "default"]) and new_char.voice and new_char.voice.lower() not in ["neutral", "unspecified", "default"]:
-                    existing.voice = new_char.voice
-                # Evolve role if existing was minor/unspecified and new is more specific
-                if (not existing.role or existing.role.lower() in ["minor", "unspecified"]) and new_char.role and new_char.role.lower() in ["protagonist", "antagonist", "supporting"]:
-                    existing.role = new_char.role
-                # Evolve gender if unspecified
-                if (not existing.gender or existing.gender.lower() in ["unspecified", "unknown"]) and new_char.gender and new_char.gender.lower() not in ["unspecified", "unknown"]:
-                    existing.gender = new_char.gender
-                # Evolve/merge pronouns & relational mappings
-                if new_char.pronouns:
-                    if not existing.pronouns:
-                        existing.pronouns = new_char.pronouns
-                    else:
-                        if new_char.pronouns.source and new_char.pronouns.source.strip().lower() not in ["", "unspecified", "unknown"]:
-                            if not existing.pronouns.source or existing.pronouns.source.strip().lower() in ["", "unspecified", "unknown"] or len(new_char.pronouns.source) >= len(existing.pronouns.source):
-                                existing.pronouns.source = new_char.pronouns.source
-                        if new_char.pronouns.target and new_char.pronouns.target.strip().lower() not in ["", "unspecified", "unknown"]:
-                            if not existing.pronouns.target or existing.pronouns.target.strip().lower() in ["", "unspecified", "unknown"] or len(new_char.pronouns.target) >= len(existing.pronouns.target):
-                                existing.pronouns.target = new_char.pronouns.target
-                        if getattr(new_char.pronouns, "relational", None):
-                            if not hasattr(existing.pronouns, "relational") or existing.pronouns.relational is None:
-                                existing.pronouns.relational = {}
-                            existing.pronouns.relational.update(new_char.pronouns.relational)
-                # Merge relationships
-                if new_char.relationships:
-                    existing.relationships.update(new_char.relationships)
-                # Evolve/merge structured names
-                if new_char.names:
-                    if not existing.names:
-                        existing.names = new_char.names
-                    else:
-                        for lang in ("source", "target"):
-                            new_detail = getattr(new_char.names, lang, None)
-                            ext_detail = getattr(existing.names, lang, None)
-                            if new_detail and ext_detail:
-                                for fld in ("name", "m_name", "s_name"):
-                                    val = getattr(new_detail, fld, "")
-                                    if val and not getattr(ext_detail, fld, ""):
-                                        setattr(ext_detail, fld, val)
-
-        for new_term in new_terms:
-            if not new_term.source or not new_term.source.strip():
-                continue
-            src = new_term.source.strip()
-            tgt = new_term.target.strip()
-            if bible.source_language.lower() in ["japanese", "chinese", "korean"] and not cjk_script_re.search(src):
-                logger.warning(f"Rejecting term '{src}' -> '{tgt}' (lacks {bible.source_language} script in source).")
-                continue
-            if src.lower() == tgt.lower():
-                continue
-
-            existing_term = bible.find_term(src) or bible.find_term(tgt)
-            if not existing_term:
-                bible.glossary.append(new_term)
-            else:
-                # Upgrade source if existing lacked source script while new term provides it
-                if new_term.source and (
-                    not existing_term.source
-                    or (not cjk_script_re.search(existing_term.source) and cjk_script_re.search(new_term.source))
-                ):
-                    existing_term.source = new_term.source
-                # Enrich notes if existing was empty
-                if not existing_term.notes and new_term.notes:
-                    existing_term.notes = new_term.notes
-                # Upgrade generic category
-                if existing_term.category == "term" and new_term.category != "term":
-                    existing_term.category = new_term.category
-
-        if summary:
-            if folder and not summary.folder:
-                summary.folder = folder
-            target_folder = summary.folder
-            # Replace existing summary for same chapter within the same folder scope, else append
-            bible.summaries = [
-                s for s in bible.summaries
-                if not (s.chapter_num == summary.chapter_num and (s.folder == target_folder or target_folder is None or s.folder is None))
-            ]
-            bible.summaries.append(summary)
-            bible.summaries.sort(key=lambda s: (s.folder or "", s.chapter_num))
-
-            # Process hierarchical arc update if provided
-            if summary.arc_update and isinstance(summary.arc_update, dict):
-                au = summary.arc_update
-                title = au.get("title") or au.get("arc_title") or "Ongoing Arc"
-                synopsis = au.get("synopsis") or au.get("arc_synopsis") or ""
-                conflict = au.get("core_conflict") or ""
-                milestones = au.get("milestones") or au.get("new_milestones") or []
-                is_completed = bool(au.get("is_completed") or au.get("arc_completed"))
-
-                if bible.active_arc:
-                    if title and title != "Ongoing Arc":
-                        bible.active_arc.title = title
-                    if synopsis:
-                        bible.active_arc.synopsis = synopsis
-                    if conflict:
-                        bible.active_arc.core_conflict = conflict
-                    for m in milestones:
-                        if m and m not in bible.active_arc.key_milestones:
-                            bible.active_arc.key_milestones.append(m)
-                    bible.active_arc.end_chapter = summary.chapter_num
-                    if is_completed:
-                        bible.active_arc.status = "completed"
-                        if not any(a.arc_num == bible.active_arc.arc_num for a in bible.archived_arcs):
-                            bible.archived_arcs.append(bible.active_arc)
-                        next_num = bible.active_arc.arc_num + 1
-                        bible.active_arc = ArcSummary(
-                            arc_id=f"arc_{next_num:04d}",
-                            arc_num=next_num,
-                            title="New Arc",
-                            synopsis="Beginning of new story arc.",
-                            core_conflict="",
-                            status="active",
-                            start_chapter=summary.chapter_num + 1,
-                            folder=folder,
-                            key_milestones=[]
-                        )
-                else:
-                    arc_num = len(bible.archived_arcs) + 1
-                    bible.active_arc = ArcSummary(
-                        arc_id=f"arc_{arc_num:04d}",
-                        arc_num=arc_num,
-                        title=title,
-                        synopsis=synopsis or f"Arc commencing at Chapter {summary.chapter_num}.",
-                        core_conflict=conflict,
-                        status="completed" if is_completed else "active",
-                        start_chapter=summary.chapter_num,
-                        end_chapter=summary.chapter_num if is_completed else None,
-                        folder=folder,
-                        key_milestones=list(milestones)
-                    )
-                    if is_completed:
-                        bible.archived_arcs.append(bible.active_arc)
-                        next_num = arc_num + 1
-                        bible.active_arc = ArcSummary(
-                            arc_id=f"arc_{next_num:04d}",
-                            arc_num=next_num,
-                            title="New Arc",
-                            synopsis="Beginning of new story arc.",
-                            core_conflict="",
-                            status="active",
-                            start_chapter=summary.chapter_num + 1,
-                            folder=folder,
-                            key_milestones=[]
-                        )
-
-            if summary.story_update and isinstance(summary.story_update, str) and summary.story_update.strip():
-                bible.whole_story_summary = summary.story_update.strip()
-
+        report = BibleMerger.apply_chapter_update(
+            bible,
+            new_characters=new_characters,
+            new_terms=new_terms,
+            provisional_characters=provisional_characters,
+            provisional_terms=provisional_terms,
+            reconciled_characters=reconciled_characters,
+            reconciled_terms=reconciled_terms,
+            reconciliation_completed=reconciliation_completed,
+            summary=summary,
+            folder=folder,
+            chapter_num=chapter_num,
+        )
+        self.last_bible_update_report = report
+        if report.unresolved_relationship_keys:
+            logger.debug(
+                "Bible update (Ch.%s) left %d unresolved relationship key(s): %s",
+                report.chapter_num,
+                len(report.unresolved_relationship_keys),
+                report.unresolved_relationship_keys[:5],
+            )
         self.save_bible(bible)
         return bible
 

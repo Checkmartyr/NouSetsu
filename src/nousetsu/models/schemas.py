@@ -84,11 +84,15 @@ class ChroniclerResult(BaseModel):
     )
     reconciled_characters: List[CharacterProfile] = Field(
         default_factory=list,
-        description="Refined character profiles reconciled against final translated prose with confirmed target names, aliases, and pronouns"
+        description="Refined character profiles reconciled against final translated prose with confirmed target names, aliases, status, power_level, relationships, and pronouns"
     )
     reconciled_terms: List[GlossaryItem] = Field(
         default_factory=list,
         description="Refined glossary terms reconciled against final translated prose with confirmed target terms actually used in publication prose"
+    )
+    rejected_terms: List[str] = Field(
+        default_factory=list,
+        description="Optional list of provisional Stage 1 source terms explicitly rejected as false positives"
     )
     chapter_summary: Optional[Dict[str, Any]] = Field(
         default=None,
@@ -144,5 +148,6 @@ class ChroniclerResult(BaseModel):
             arc_update=arc_up,
             story_update=story_up,
             reconciled_characters=rec_chars if rec_chars else None,
-            reconciled_terms=rec_terms if rec_terms else None
+            reconciled_terms=rec_terms if rec_terms else None,
+            reconciliation_completed=True
         )

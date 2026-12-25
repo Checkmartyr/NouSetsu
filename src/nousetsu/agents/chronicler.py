@@ -71,6 +71,10 @@ class ChroniclerAgent:
         self.procedural_graph = procedural_graph or get_default_chronicler_graph()
         self.safety_fallbacks_used: int = 0
         self.prompt_tracker: Optional[Any] = None
+        self.last_reconciled_characters: List[CharacterProfile] = []
+        self.last_reconciled_terms: List[GlossaryItem] = []
+        self.last_reconciliation_completed: bool = False
+        self.max_text_chars: int = 48000
 
     @property
     def last_model_used(self) -> str:
@@ -92,6 +96,8 @@ class ChroniclerAgent:
         extracted_terms: Optional[List[GlossaryItem]] = None,
         active_characters: Optional[List[CharacterProfile]] = None,
         procedural_graph: Optional[ProceduralGraph] = None,
+        source_text: Optional[str] = None,
+        max_text_chars: Optional[int] = None,
         **kwargs: Any
     ) -> ChapterSummary:
         resolved_src = source_lang or (bible.source_language if bible else "Japanese")
@@ -107,9 +113,9 @@ class ChroniclerAgent:
         resolved_active_chars = active_characters if active_characters is not None else (bible.characters if bible else [])
         eval_characters = filter_characters_for_scene(
             characters=resolved_active_chars,
-            source_text="",
+            source_text=source_text or "",
             target_text=translated_text,
-            max_characters=15
+            max_characters=40
         )
         chars_str = format_character_roster(
             characters=eval_characters,
@@ -139,7 +145,28 @@ class ChroniclerAgent:
                     lines.append(f"- {t.source} -> {t.target} [{t.category}]")
             provisional_entities_section = "\n".join(lines) + "\n"
 
-        rag_section = ""
+        # Inject current Macro & Meso narrative memory so Chronicler evolves arc/story incrementally
+        memory_blocks: List[str] = []
+        if bible is not None:
+            whole_story = (getattr(bible, "whole_story_summary", "") or "").strip()
+            active_arc = getattr(bible, "active_arc", None)
+            if whole_story or active_arc:
+                mem_lines = ["\n## CURRENT STORY MEMORY (MACRO & MESO):"]
+                if whole_story:
+                    mem_lines.append(f"Whole-Story Summary So Far:\n{clamp_sentence_boundary(whole_story, 1200)}")
+                if active_arc:
+                    mem_lines.append(
+                        f"Active Story Arc (#{active_arc.arc_num}, started Ch.{active_arc.start_chapter}): "
+                        f"{active_arc.title}"
+                    )
+                    if active_arc.core_conflict:
+                        mem_lines.append(f"- Core Conflict: {active_arc.core_conflict}")
+                    if active_arc.synopsis:
+                        mem_lines.append(f"- Arc Progress So Far: {clamp_sentence_boundary(active_arc.synopsis, 800)}")
+                    if active_arc.key_milestones:
+                        mem_lines.append(f"- Milestones Achieved: {'; '.join(active_arc.key_milestones[-10:])}")
+                memory_blocks.append("\n".join(mem_lines) + "\n")
+
         if rag_context:
             formatted_lore = []
             for hit in rag_context:
@@ -149,7 +176,9 @@ class ChroniclerAgent:
                 reason = getattr(hit, "relevance_reason", None) or getattr(hit, "metadata", {}).get("reason")
                 reason_str = f" [Continuity Focus: {reason}]" if reason else ""
                 formatted_lore.append(f"[{title}]{reason_str}: {clamp_sentence_boundary(content, 350)}")
-            rag_section = "\nPrior Series Lore & Character Memory (via RAG):\n" + "\n".join(formatted_lore) + "\n"
+            memory_blocks.append("\nPrior Series Lore & Character Memory (via RAG):\n" + "\n".join(formatted_lore) + "\n")
+
+        rag_section = "".join(memory_blocks)
 
         # Procedural Graph guidance (Lu et al., arXiv:2609.09153v1)
         active_pg = procedural_graph or kwargs.get("procedural_graph") or self.procedural_graph
@@ -168,8 +197,28 @@ class ChroniclerAgent:
             rag_context_section=rag_section
         )
 
+        # Avoid silent 12k tail truncation: support full chapters up to max_text_chars,
+        # and if still exceeded, preserve both opening setup (60%) and closing resolution (40%).
+        char_limit = max_text_chars or self.max_text_chars
+        if len(translated_text) > char_limit:
+            head_len = int(char_limit * 0.6)
+            tail_len = char_limit - head_len
+            logger.warning(
+                "Chronicler chapter %s text (%d chars) exceeds limit (%d); applying head+tail windowing.",
+                chapter_num,
+                len(translated_text),
+                char_limit,
+            )
+            chronicler_text = (
+                translated_text[:head_len]
+                + "\n\n[... middle excerpt omitted for context window budget ...]\n\n"
+                + translated_text[-tail_len:]
+            )
+        else:
+            chronicler_text = translated_text
+
         tracker = kwargs.get("prompt_tracker") or getattr(self, "prompt_tracker", None)
-        user_msg = f"Analyze and summarize this translated novel chapter for story lore and plot events:\n{translated_text[:12000]}"
+        user_msg = f"Analyze and summarize this translated novel chapter for story lore and plot events:\n{chronicler_text}"
         t0 = time.time()
         try:
             parsed_result, response, parse_err = invoke_structured(
@@ -197,13 +246,17 @@ class ChroniclerAgent:
                 )
             if is_safety_block_exception(e):
                 self.safety_fallbacks_used += 1
+                self.last_reconciled_characters = []
+                self.last_reconciled_terms = []
+                self.last_reconciliation_completed = False
                 logger.warning("⚠️ Chronicler blocked by safety filter on sensitive scene - assigning default chapter summary.")
                 return ChapterSummary(
                     chapter_num=chapter_num,
                     title=chapter_title or f"Chapter {chapter_num}",
                     synopsis=f"Events of Chapter {chapter_num} concluded.",
                     key_events=["Chapter concluded."],
-                    character_state_changes=[]
+                    character_state_changes=[],
+                    reconciliation_completed=False
                 )
             raise
 
@@ -216,6 +269,7 @@ class ChroniclerAgent:
                 default_title=chapter_title or f"Chapter {chapter_num}",
                 folder=kwargs.get("folder")
             )
+            summary.reconciliation_completed = True
         else:
             json_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", raw_content)
             content_to_parse = json_match.group(1) if json_match else raw_content
@@ -236,17 +290,20 @@ class ChroniclerAgent:
                 else:
                     parsed["chapter_num"] = chapter_num
                     summary = ChapterSummary.model_validate(parsed)
+                summary.reconciliation_completed = True
             except Exception:
                 summary = ChapterSummary(
                     chapter_num=chapter_num,
                     title=chapter_title or f"Chapter {chapter_num}",
                     synopsis=f"Events of Chapter {chapter_num} concluded.",
                     key_events=["Chapter concluded."],
-                    character_state_changes=[]
+                    character_state_changes=[],
+                    reconciliation_completed=False
                 )
 
         self.last_reconciled_characters = list(summary.reconciled_characters or [])
         self.last_reconciled_terms = list(summary.reconciled_terms or [])
+        self.last_reconciliation_completed = bool(summary.reconciliation_completed)
 
         if tracker:
             trace_meta: dict[str, Any] = {}

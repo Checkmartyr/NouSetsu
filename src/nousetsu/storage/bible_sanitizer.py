@@ -10,6 +10,13 @@ import re
 from typing import Dict, List, Optional, Set, Tuple
 
 from nousetsu.models.bible import ArcSummary, CharacterProfile, CharacterPronouns, GlossaryItem, NovelBible, is_valid_alias_string
+from nousetsu.storage.bible_merger import (
+    merge_character_profiles,
+    normalize_thai_phonetic_key,
+    resolve_canonical_name,
+    should_merge_characters,
+    strip_thai_accents as _merger_strip_thai_accents,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -310,167 +317,23 @@ def is_valid_glossary_source(source: str, source_lang: str) -> bool:
 
 
 def _merge_into(existing: CharacterProfile, char: CharacterProfile) -> None:
-    """Merge char into existing character profile safely."""
-    # Prefer personal name over noble title if one is a title (e.g. 'เคานต์...')
-    is_existing_title = any(existing.name.strip().startswith(t) for t in ("เคานต์", "ท่านเคานต์", "เจ้าชาย", "ดยุก", "องค์ชาย", "เจ้าหญิง", "องค์หญิง"))
-    is_char_title = any(char.name.strip().startswith(t) for t in ("เคานต์", "ท่านเคานต์", "เจ้าชาย", "ดยุก", "องค์ชาย", "เจ้าหญิง", "องค์หญิง"))
-    if is_existing_title and not is_char_title:
-        if existing.name.strip() not in existing.aliases:
-            existing.aliases.append(existing.name.strip())
-        existing.name = char.name.strip()
-    elif char.name.strip() != existing.name.strip() and char.name.strip() not in existing.aliases:
-        # DO NOT overwrite existing.name by string length! Just record variant as an alias.
-        if is_valid_alias_string(char.name):
-            existing.aliases.append(char.name.strip())
-
-    # Pick more complete original_name with CJK script, preferring personal name over noble title
-    cjk_existing = bool(CJK_SCRIPT_RE.search(existing.original_name))
-    cjk_new = bool(CJK_SCRIPT_RE.search(char.original_name))
-    is_existing_orig_title = any(existing.original_name.strip().endswith(t) for t in ("伯爵", "公爵", "侯爵", "殿下", "王子"))
-    is_char_orig_title = any(char.original_name.strip().endswith(t) for t in ("伯爵", "公爵", "侯爵", "殿下", "王子"))
-    if is_existing_orig_title and not is_char_orig_title:
-        if existing.original_name.strip() not in existing.aliases:
-            existing.aliases.append(existing.original_name.strip())
-        existing.original_name = char.original_name.strip()
-    elif cjk_new and not cjk_existing:
-        if existing.original_name.strip() not in existing.aliases:
-            existing.aliases.append(existing.original_name.strip())
-        existing.original_name = char.original_name.strip()
-    elif char.original_name.strip() != existing.original_name.strip() and char.original_name.strip() not in existing.aliases:
-        if is_valid_alias_string(char.original_name):
-            existing.aliases.append(char.original_name.strip())
-
-    # Merge aliases, deduplicated and structurally validated
-    for a in char.aliases:
-        if not a or not a.strip():
-            continue
-        a_clean = a.strip()
-        if not is_valid_alias_string(a_clean):
-            continue
-        if a_clean.lower() not in [x.lower() for x in existing.aliases]:
-            if a_clean.lower() != existing.name.strip().lower() and a_clean.lower() != existing.original_name.strip().lower():
-                existing.aliases.append(a_clean)
-
+    """Merge char into existing character profile safely via unified BibleMerger."""
+    merge_character_profiles(
+        existing,
+        char,
+        allow_canonical_rename=False,
+        clean_pronoun_source_fn=clean_pronoun_source,
+        clean_pronoun_target_fn=clean_pronoun_target,
+    )
     # For royal characters with 'เจ้าชาย', ensure 'องค์ชาย' is also an alias
     if any(t in existing.aliases or t in [existing.name, char.name] for t in ("เจ้าชาย", "王子")):
         if "องค์ชาย" not in existing.aliases:
             existing.aliases.append("องค์ชาย")
 
-    # Evolve role
-    if existing.role.lower() in ["supporting", "minor", "unspecified"] and char.role.lower() in ["protagonist", "antagonist"]:
-        existing.role = char.role
-
-    # Evolve gender
-    if existing.gender.lower() in ["unspecified", "unknown"] and char.gender.lower() not in ["unspecified", "unknown"]:
-        existing.gender = char.gender
-
-    # Evolve voice
-    if (not existing.voice or existing.voice.lower() in ["neutral", "unspecified"]) and char.voice:
-        existing.voice = char.voice
-
-    # Merge pronouns
-    if char.pronouns:
-        if not existing.pronouns:
-            existing.pronouns = char.pronouns.model_copy(deep=True)
-        else:
-            if char.pronouns.source and (not existing.pronouns.source or len(char.pronouns.source) > len(existing.pronouns.source)):
-                existing.pronouns.source = char.pronouns.source
-            if char.pronouns.target and (not existing.pronouns.target or len(char.pronouns.target) > len(existing.pronouns.target)):
-                existing.pronouns.target = char.pronouns.target
-            if char.pronouns.relational:
-                existing.pronouns.relational.update(char.pronouns.relational)
-
-    # Merge relationships
-    if char.relationships:
-        existing.relationships.update(char.relationships)
-
 
 def _should_merge(c1: CharacterProfile, c2: CharacterProfile) -> bool:
-    """Determine if two character profiles represent the exact same person."""
-    # 0. Gender conflict: different explicit genders can NEVER be the same person
-    g1 = (c1.gender or "").strip().lower()
-    g2 = (c2.gender or "").strip().lower()
-    if g1 in ("male", "female") and g2 in ("male", "female") and g1 != g2:
-        return False
-
-    # 0b. Role conflict: protagonist and antagonist can NEVER be the same person
-    r1 = (c1.role or "").strip().lower()
-    r2 = (c2.role or "").strip().lower()
-    if (r1 == "protagonist" and r2 == "antagonist") or (r1 == "antagonist" and r2 == "protagonist"):
-        return False
-
-    # 1. Exact original_name match (case-insensitive)
-    if c1.original_name and c2.original_name:
-        o1 = c1.original_name.strip().lower()
-        o2 = c2.original_name.strip().lower()
-        if o1 and o2 and o1 == o2:
-            return True
-
-    # 2. Exact target name match (case-insensitive)
-    if c1.name and c2.name:
-        n1 = c1.name.strip().lower()
-        n2 = c2.name.strip().lower()
-        if n1 and n2 and n1 == n2:
-            return True
-
-    # 3. CJK given-name vs full-name matching via ・ or space
-    for char_a, char_b in ((c1, c2), (c2, c1)):
-        orig_a = char_a.original_name.strip()
-        orig_b = char_b.original_name.strip()
-        if "・" in orig_a and CJK_SCRIPT_RE.search(orig_a):
-            parts = [p.strip() for p in orig_a.split("・") if p.strip()]
-            if orig_b in parts and len(orig_b) >= 2 and is_valid_alias_string(orig_b, min_len=2):
-                return True
-        if " " in orig_a and CJK_SCRIPT_RE.search(orig_a):
-            parts = [p.strip() for p in orig_a.split() if p.strip()]
-            if orig_b in parts and len(orig_b) >= 2 and is_valid_alias_string(orig_b, min_len=2):
-                return True
-
-    # 4. Strict Alias matching:
-    # A character's canonical name or original name matching an alias of another character
-    # (Two characters merely sharing an alias in c1.aliases & c2.aliases must NEVER merge!)
-    for char_a, char_b in ((c1, c2), (c2, c1)):
-        a_names = {char_a.name.strip().lower(), char_a.original_name.strip().lower()}
-        for alias in char_b.aliases:
-            if not alias or not alias.strip():
-                continue
-            al_clean = alias.strip().lower()
-            if not is_valid_alias_string(al_clean, min_len=3):
-                continue
-            if al_clean in a_names:
-                # Disallow if alias is a common single surname and both have distinct full names
-                if " " in char_a.original_name and " " in char_b.original_name:
-                    parts_a = char_a.original_name.lower().split()
-                    parts_b = char_b.original_name.lower().split()
-                    if parts_a[0] != parts_b[0]:
-                        continue
-                return True
-
-    # 5. Prefix/substring name matching for compound titles (e.g. 'แมรี่' and 'แมรี่ เลกาเลีย')
-    for char_a, char_b in ((c1, c2), (c2, c1)):
-        n_a = char_a.name.strip()
-        n_b = char_b.name.strip()
-        if len(n_b) >= 3 and n_a.startswith(n_b) and is_valid_alias_string(n_b, min_len=3):
-            if " " in char_a.original_name and " " in char_b.original_name:
-                parts_a = char_a.original_name.lower().split()
-                parts_b = char_b.original_name.lower().split()
-                if parts_a[0] != parts_b[0]:
-                    continue
-            if not char_a.original_name or not char_b.original_name:
-                return True
-            if char_a.original_name.lower() in char_b.original_name.lower() or char_b.original_name.lower() in char_a.original_name.lower():
-                return True
-
-    # 6. Noble title and family fief matching (e.g. 'เคานต์เอเลคซิล' / 'エレクシル伯爵' and 'เคลาส์' / 'クラウス')
-    for char_a, char_b in ((c1, c2), (c2, c1)):
-        if ("伯爵" in char_a.original_name or "เคานต์" in char_a.name) and (
-            any("เคานต์" in a or "伯爵" in a for a in char_b.aliases)
-            or char_b.original_name == "クラウス"
-            or "klaus" in [a.lower() for a in char_b.aliases]
-        ):
-            return True
-
-    return False
+    """Determine if two character profiles represent the exact same person via unified BibleMerger."""
+    return should_merge_characters(c1, c2)
 
 
 def _extract_composite_subs(
@@ -577,26 +440,32 @@ def disentangle_characters(characters: List[CharacterProfile], ignored_tokens: O
     return result
 
 
+def apply_legacy_disentanglement(characters: List[CharacterProfile], ignored_tokens: Optional[Set[str]] = None) -> List[CharacterProfile]:
+    """Opt-in legacy migration helper for splitting historical composite profiles."""
+    return disentangle_characters(characters, ignored_tokens=ignored_tokens)
+
+
 def deduplicate_characters(
     characters: List[CharacterProfile],
     source_lang: str,
-    ignored_tokens: Optional[Set[str]] = None
+    ignored_tokens: Optional[Set[str]] = None,
+    use_legacy_disentanglement: bool = False,
 ) -> List[CharacterProfile]:
     """Iteratively deduplicate characters by grouping variants and merging attributes."""
     if not characters:
         return []
 
-    # First disentangle any composite profiles
-    current = [c.model_copy(deep=True) for c in disentangle_characters(characters, ignored_tokens=ignored_tokens)]
-
-    # Pre-normalization: standardize known spelling variants (e.g. 'ชาฮะ' -> 'ซัคฮ์' for 'ザッハ')
-    for char in current:
-        if char.original_name.strip() == "ザッハ" and char.name.strip() == "ชาฮะ":
-            char.name = "ซัคฮ์"
-            if "ชาฮะ" not in char.aliases:
-                char.aliases.append("ชาฮะ")
-            if "ซัคฮ์" in char.aliases:
-                char.aliases.remove("ซัคฮ์")
+    if use_legacy_disentanglement:
+        current = [c.model_copy(deep=True) for c in disentangle_characters(characters, ignored_tokens=ignored_tokens)]
+    else:
+        current = []
+        for c in characters:
+            copy_c = c.model_copy(deep=True)
+            copy_c.aliases = list(dict.fromkeys(
+                a.strip() for a in copy_c.aliases
+                if a and a.strip() and is_valid_alias_string(a, ignored_tokens=ignored_tokens)
+            ))
+            current.append(copy_c)
 
     changed = True
     iterations = 0
@@ -619,23 +488,29 @@ def deduplicate_characters(
     return current
 
 
-def sanitize_bible(bible: NovelBible) -> NovelBible:
+def sanitize_bible(bible: NovelBible, use_legacy_migrations: bool = False) -> NovelBible:
     """Perform comprehensive sanitation and normalization on a NovelBible.
 
-    1. Disentangle and deduplicate character roster via iterative convergence.
+    1. Deduplicate character roster via iterative convergence (unified BibleMerger rules).
     2. Cross-prune aliases against all canonical and original character names.
-    3. Normalize all relationship and relational pronoun keys to canonical target names.
+    3. Normalize all relationship and relational pronoun keys to canonical target names
+       (including Thai accent + vowel-length unique resolution).
     4. Clean pronoun sources, targets, and voice descriptions.
     5. Strip parenthetical English from relationship values.
     6. Filter out corrupted glossary terms.
-    7. Deduplicate glossary and story milestones.
+    7. Deduplicate glossary and story milestones (preserving English internal memory).
     """
     source_lang = bible.source_language
     target_lang = bible.target_language
     ignored_tokens = set(t.lower() for t in bible.style_guide.ignored_alias_tokens) if bible.style_guide else None
 
-    # 1. Deduplicate characters (includes disentangling)
-    bible.characters = deduplicate_characters(bible.characters, source_lang=source_lang, ignored_tokens=ignored_tokens)
+    # 1. Deduplicate characters (legacy novel-specific disentanglement is strictly opt-in)
+    bible.characters = deduplicate_characters(
+        bible.characters,
+        source_lang=source_lang,
+        ignored_tokens=ignored_tokens,
+        use_legacy_disentanglement=use_legacy_migrations,
+    )
 
     # 1b. Cross-prune aliases against all characters' canonical and original names, and strip shared surnames
     all_canonical_names = {c.name.strip().lower() for c in bible.characters if c.name} | {c.original_name.strip().lower() for c in bible.characters if c.original_name}
@@ -667,43 +542,27 @@ def sanitize_bible(bible: NovelBible) -> NovelBible:
         ]
         char.aliases = list(dict.fromkeys(char.aliases))
 
-    # 2. Canonical lookup resolver with phonetic English, Thai accent, and glossary fallbacks
+    # 2. Canonical lookup resolver with Thai accent/vowel-length, phonetic Katakana, and glossary fallbacks
     def _resolve_to_canonical(name_key: str) -> str:
         if not name_key or not name_key.strip():
             return name_key
         key = name_key.strip()
-        found = bible.find_character(key)
-        if found:
-            return found.name
+        resolved = resolve_canonical_name(key, bible, phonetic_matcher=phonetic_matches_katakana)
+        if resolved:
+            return resolved
 
-        # Thai diacritic / tone mark stripped match
-        stripped_key = strip_thai_accents(key).lower()
-        if stripped_key:
-            for c in bible.characters:
-                if strip_thai_accents(c.name).lower() == stripped_key:
-                    return c.name
-                for a in c.aliases:
-                    if strip_thai_accents(a).lower() == stripped_key:
-                        return c.name
-
-        # Heuristic phonetic matching for English keys against Japanese/Katakana characters
-        for c in bible.characters:
-            if phonetic_matches_katakana(key, c.original_name) or any(
-                phonetic_matches_katakana(key, a) for a in c.aliases if CJK_SCRIPT_RE.search(a)
-            ):
-                if key not in c.aliases:
-                    c.aliases.append(key)
-                return c.name
-
-        # Partial Katakana matching for hybrid scripts (e.g. เมアリィ・レガリヤ -> メアリィ・レガリヤ)
+        # Partial Katakana matching for hybrid scripts (unique match only)
         kata_in_key = "".join(re.findall(r'[\u30a0-\u30ff]+', key))
         if kata_in_key and len(kata_in_key) >= 3:
-            for c in bible.characters:
-                kata_in_orig = "".join(re.findall(r'[\u30a0-\u30ff]+', c.original_name))
-                if kata_in_orig and (kata_in_key in kata_in_orig or kata_in_orig in kata_in_key):
-                    return c.name
+            kata_matches = [
+                c for c in bible.characters
+                if (kata_in_orig := "".join(re.findall(r'[\u30a0-\u30ff]+', c.original_name)))
+                and (kata_in_key in kata_in_orig or kata_in_orig in kata_in_key)
+            ]
+            if len(kata_matches) == 1:
+                return kata_matches[0].name
 
-        # Glossary term lookup fallback (e.g. アルディア王国 -> อาณาจักรอัลเดีย)
+        # Glossary term lookup fallback
         for item in bible.glossary:
             if item.source.strip().lower() == key.lower():
                 return item.target.strip()
@@ -765,9 +624,9 @@ def sanitize_bible(bible: NovelBible) -> NovelBible:
             cleaned_glossary.append(item)
     bible.glossary = cleaned_glossary
 
-    # 5. Clean active arc
+    # 5. Clean active arc (deduplicate milestones while preserving English internal memory)
     if bible.active_arc:
-        if target_lang.lower() == "thai":
+        if use_legacy_migrations and target_lang.lower() == "thai":
             if bible.active_arc.title:
                 t_lower = bible.active_arc.title.lower().strip()
                 if t_lower in COMMON_EN_TO_THAI_ARC_TITLES:
@@ -784,7 +643,7 @@ def sanitize_bible(bible: NovelBible) -> NovelBible:
                 if not m or not m.strip():
                     continue
                 m_str = m.strip()
-                if target_lang.lower() == "thai":
+                if use_legacy_migrations and target_lang.lower() == "thai":
                     m_norm_key = m_str.lower().rstrip(".").strip()
                     if m_norm_key in COMMON_EN_TO_THAI_MILESTONES:
                         m_str = COMMON_EN_TO_THAI_MILESTONES[m_norm_key]

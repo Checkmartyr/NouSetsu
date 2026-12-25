@@ -77,16 +77,23 @@ class CharacterProfile(BaseModel):
     )
     aliases: List[str] = Field(default_factory=list, description="Known nicknames, aliases, titles")
     gender: str = Field(default="unspecified", description="Gender identity for pronoun consistency")
-    role: str = Field(default="supporting", description="Role e.g. protagonist, antagonist, supporting, mentor")
+    role: str = Field(default="supporting", description="Role e.g. protagonist, antagonist, supporting, mentor, minor")
     voice: str = Field(default="neutral", description="Tone register, speech quirks, formality level")
-    relationships: Dict[str, str] = Field(default_factory=dict, description="Relationship map e.g. {'Elena': 'sister'}")
+    status: str = Field(default="", description="Current condition/status e.g. alive, injured, missing, deceased")
+    power_level: str = Field(default="", description="Current cultivation realm, rank, level, or combat tier")
+    first_seen_chapter: Optional[int] = Field(default=None, description="Chapter number where character was first registered")
+    last_updated_chapter: Optional[int] = Field(default=None, description="Most recent chapter number that updated this profile")
+    relationships: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Directed relationship map {'Target Canonical Name': 'what target is to this character'}"
+    )
     pronouns: Optional[CharacterPronouns] = Field(
         default=None,
         description="Source and target language pronouns for zero-anaphora and dialogue consistency"
     )
 
     @classmethod
-    def _parse_name_components(cls, full_name: str) -> Dict[str, str]:
+    def _parse_name_components(cls, full_name: str, surname_first: bool = False) -> Dict[str, str]:
         """Heuristically infers name, m_name, s_name from full name strings for legacy migration."""
         if not full_name:
             return {"name": "", "m_name": "", "s_name": ""}
@@ -94,8 +101,12 @@ class CharacterProfile(BaseModel):
         if len(parts) == 1:
             return {"name": parts[0], "m_name": "", "s_name": ""}
         elif len(parts) == 2:
+            if surname_first:
+                return {"name": parts[1], "m_name": "", "s_name": parts[0]}
             return {"name": parts[0], "m_name": "", "s_name": parts[1]}
         elif len(parts) >= 3:
+            if surname_first:
+                return {"name": parts[-1], "m_name": " ".join(parts[1:-1]), "s_name": parts[0]}
             return {"name": parts[0], "m_name": " ".join(parts[1:-1]), "s_name": parts[-1]}
         return {"name": "", "m_name": "", "s_name": ""}
 
@@ -146,8 +157,13 @@ class CharacterProfile(BaseModel):
                 if v_parts:
                     data["name"] = " ".join(v_parts)
         elif not names_data and (raw_name or raw_orig):
-            src_detail = cls._parse_name_components(raw_orig)
-            tgt_detail = cls._parse_name_components(raw_name)
+            # Detect East Asian Hanzi/Kanji/Hangul personal names without Katakana middle-dot separator
+            # (e.g. '柊春乃' / '小田重蔵' -> target 'ฮิอิรางิ ฮารุโนะ' uses Surname-First order)
+            has_han_or_hangul = bool(re.search(r"[\u4e00-\u9fff\uac00-\ud7af]", raw_orig))
+            has_western_dot = ("・" in raw_orig) or ("·" in raw_orig)
+            is_east_asian_order = has_han_or_hangul and not has_western_dot
+            src_detail = cls._parse_name_components(raw_orig, surname_first=is_east_asian_order)
+            tgt_detail = cls._parse_name_components(raw_name, surname_first=is_east_asian_order)
             data["names"] = {
                 "source": src_detail,
                 "target": tgt_detail,
@@ -159,7 +175,7 @@ class CharacterProfile(BaseModel):
 class GlossaryItem(BaseModel):
     source: str = Field(..., description="Original term in source language")
     target: str = Field(..., description="Canonical translated term")
-    category: str = Field(default="term", description="Category: character, faction, location, skill, item, rank, term")
+    category: str = Field(default="term", description="Category: faction, location, skill, item, rank, term")
     notes: str = Field(default="", description="Contextual guidance or etymology")
 
 
@@ -188,6 +204,10 @@ class ChapterSummary(BaseModel):
     reconciled_terms: Optional[List[GlossaryItem]] = Field(
         default=None,
         description="Refined glossary items reconciled against final publication text"
+    )
+    reconciliation_completed: bool = Field(
+        default=False,
+        description="True when Chronicler successfully completed post-polish entity reconciliation"
     )
 
 
@@ -280,23 +300,22 @@ class NovelBible(BaseModel):
             if len(alias_matches) == 1:
                 return alias_matches[0]
 
-        # 3. Match structured name components (source & target: given, middle, surname)
+        # 3. Match structured name components (source & target: given, middle, surname; uniqueness-guarded across ALL components)
         if is_valid_alias_string(target, ignored_tokens=ignored):
+            component_matches: List[CharacterProfile] = []
             for char in self.characters:
                 if char.names:
                     src = char.names.source
                     tgt = char.names.target
-                    src_parts = [p.strip().lower() for p in [src.name, src.m_name, src.s_name] if p and p.strip()]
-                    tgt_parts = [p.strip().lower() for p in [tgt.name, tgt.m_name, tgt.s_name] if p and p.strip()]
-                    if target_lower in (src_parts + tgt_parts):
-                        matches = [
-                            c for c in self.characters
-                            if c.names and (
-                                target_lower in [c.names.source.s_name.strip().lower(), c.names.target.s_name.strip().lower()]
-                            )
-                        ]
-                        if len(matches) <= 1:
-                            return char
+                    all_parts = {
+                        p.strip().lower()
+                        for p in (src.name, src.m_name, src.s_name, tgt.name, tgt.m_name, tgt.s_name)
+                        if p and p.strip()
+                    }
+                    if target_lower in all_parts:
+                        component_matches.append(char)
+            if len(component_matches) == 1:
+                return component_matches[0]
 
         # 4. Match Japanese/CJK name components (e.g. 'メアリィ' in 'メアリィ・レガリヤ')
         if len(target_lower) >= 2 and is_valid_alias_string(target, min_len=2, ignored_tokens=ignored):
@@ -329,9 +348,20 @@ class NovelBible(BaseModel):
         return None
 
     def find_term(self, source_term: str) -> Optional[GlossaryItem]:
-        target = source_term.strip().lower()
+        if not source_term or not str(source_term).strip():
+            return None
+        target = str(source_term).strip().lower()
         for item in self.glossary:
             if item.source.strip().lower() == target:
+                return item
+        return None
+
+    def find_term_by_target(self, target_term: str) -> Optional[GlossaryItem]:
+        if not target_term or not str(target_term).strip():
+            return None
+        target = str(target_term).strip().lower()
+        for item in self.glossary:
+            if item.target.strip().lower() == target:
                 return item
         return None
 
