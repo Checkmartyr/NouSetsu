@@ -26,9 +26,9 @@ function compareFolders(a: string | null, b: string | null): number {
 
 function compareStory(a: ChapterItem, b: ChapterItem): number {
   return compareFolders(a.folder, b.folder)
+    || collator.compare(a.file_name || a.title, b.file_name || b.title)
+    || (a.file_name < b.file_name ? -1 : a.file_name > b.file_name ? 1 : 0)
     || a.chapter_num - b.chapter_num
-    || collator.compare(a.file_name, b.file_name)
-    || (a.file_name < b.file_name ? -1 : a.file_name > b.file_name ? 1 : 0);
 }
 
 export function sortStoryChapters(chapters: ChapterItem[]): ChapterItem[] {
@@ -38,6 +38,7 @@ export function sortStoryChapters(chapters: ChapterItem[]): ChapterItem[] {
 export function sortDisplayChapters(chapters: ChapterItem[], sort: ChapterSort): ChapterItem[] {
   const direction = sort.endsWith('desc') ? -1 : 1;
   return [...chapters].sort((a, b) => {
+    if (sort === 'number-asc') return compareStory(a, b);
     const primary = sort.startsWith('title')
       ? collator.compare(chapterTitle(a), chapterTitle(b))
       : a.chapter_num - b.chapter_num;

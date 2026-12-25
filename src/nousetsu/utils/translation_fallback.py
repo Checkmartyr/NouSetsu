@@ -243,8 +243,47 @@ def _split_into_chunks(text: str, max_chars: int = 4000) -> List[str]:
     return batches
 
 
+def _translate_plain_text_via_google(translator: Any, text: str) -> str:
+    """Translate a plain-text segment (without image tags) via GoogleTranslator."""
+    if not text or not text.strip():
+        return text
+
+    # Preserve leading/trailing whitespace so surrounding paragraph breaks stay intact
+    leading_ws = text[: len(text) - len(text.lstrip())]
+    trailing_ws = text[len(text.rstrip()) :]
+    core = text.strip()
+
+    # Free Google Translate endpoint limit is ~5000 chars per request
+    if len(core) <= 4500:
+        try:
+            res = translator.translate(core)
+            translated_core = res if res is not None else core
+        except Exception as e:
+            logger.error(f"Google translate request failed: {e}; returning source text.")
+            translated_core = core
+        return f"{leading_ws}{translated_core}{trailing_ws}"
+
+    # Batch lines for larger texts to avoid exceeding character limits
+    batches = _split_into_chunks(core, max_chars=4000)
+
+    translated_batches = []
+    for b in batches:
+        try:
+            translated_b = translator.translate(b)
+            translated_batches.append(translated_b if translated_b is not None else b)
+        except Exception as e:
+            logger.error(f"Google translate batch request failed: {e}; retaining raw batch text.")
+            translated_batches.append(b)
+
+    return f"{leading_ws}{chr(10).join(translated_batches)}{trailing_ws}"
+
+
 def translate_via_google(text: str, source_lang: str = "auto", target_lang: str = "en") -> str:
-    """Fallback translator using Google Translate via deep-translator for sensitive scenes."""
+    """Fallback translator using Google Translate via deep-translator for sensitive scenes.
+
+    Protects embedded Markdown and HTML image tags by splitting prose around them
+    so image paths/URLs are never sent to or mangled by machine translation.
+    """
     if not text or not text.strip():
         return text
 
@@ -259,25 +298,15 @@ def translate_via_google(text: str, source_lang: str = "auto", target_lang: str 
 
     translator = GoogleTranslator(source=src, target=tgt)
 
-    # Free Google Translate endpoint limit is ~5000 chars per request
-    if len(text) <= 4500:
-        try:
-            res = translator.translate(text)
-            return res if res is not None else text
-        except Exception as e:
-            logger.error(f"Google translate request failed: {e}; returning source text.")
-            return text
+    from nousetsu.utils.image_preservation import has_images, split_preserving_images
 
-    # Batch lines for larger texts to avoid exceeding character limits
-    batches = _split_into_chunks(text, max_chars=4000)
+    if has_images(text):
+        out_parts: List[str] = []
+        for is_img, segment in split_preserving_images(text):
+            if is_img or not segment.strip():
+                out_parts.append(segment)
+            else:
+                out_parts.append(_translate_plain_text_via_google(translator, segment))
+        return "".join(out_parts)
 
-    translated_batches = []
-    for b in batches:
-        try:
-            translated_b = translator.translate(b)
-            translated_batches.append(translated_b if translated_b is not None else b)
-        except Exception as e:
-            logger.error(f"Google translate batch request failed: {e}; retaining raw batch text.")
-            translated_batches.append(b)
-
-    return "\n".join(translated_batches)
+    return _translate_plain_text_via_google(translator, text)

@@ -79,4 +79,17 @@ DRAFTER_SKILLS: List[AgentSkill] = [
         priority=85,
         source="builtin"
     ),
+    AgentSkill(
+        name="drafter_image_preservation",
+        agent="drafter",
+        title="Embedded Illustration & Markdown Image Preservation",
+        description="Preserves all Markdown and HTML image tags and their exact paths/URLs at their original positions in the chapter.",
+        content="""### Embedded Image Preservation Directives:
+- Whenever the source excerpt contains Markdown image tags (`![alt](assets/...)`, `![alt](https://...)`) or HTML `<img>` tags, keep EVERY image tag in its exact narrative position.
+- You may translate descriptive alt text inside `[...]`, but NEVER delete an image tag, move it out of its scene, or modify the file path/URL inside `(...)` (or `src="..."`).""",
+        languages=["all"],
+        genres=["all"],
+        priority=108,
+        source="builtin"
+    ),
 ]

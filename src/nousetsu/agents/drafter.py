@@ -16,6 +16,7 @@ from nousetsu.skills.registry import SkillRegistry
 from nousetsu.utils.character_filter import filter_characters_for_scene
 from nousetsu.utils.formatting import clamp_sentence_boundary
 from nousetsu.utils.glossary_filter import filter_glossary_for_scene
+from nousetsu.utils.image_preservation import ensure_images_preserved
 from nousetsu.utils.translation_fallback import (
     bisect_text,
     can_subdivide_text,
@@ -176,13 +177,14 @@ class ContextAwareDrafterAgent:
                 source_text=None,
                 prompt_tracker=tracker
             )
-            return polished if (polished and polished.strip()) else gt_text
+            chosen = polished if (polished and polished.strip()) else gt_text
+            return ensure_images_preserved(source_chunk_text, chosen)
         except Exception as pe:
             if is_safety_block_exception(pe):
                 logger.warning("⚠️ Polisher also blocked on sensitive chunk - retaining raw Google Translate output.")
             else:
                 logger.warning(f"⚠️ Polisher failed on fallback chunk ({pe}) - retaining raw Google Translate output.")
-            return gt_text
+            return ensure_images_preserved(source_chunk_text, gt_text)
 
     def draft(
         self,
@@ -218,7 +220,7 @@ class ContextAwareDrafterAgent:
 
         self.last_usage = TokenUsage()
         self.last_subdivided_blocks = []
-        return self._draft_with_recursive_subdivision(
+        drafted = self._draft_with_recursive_subdivision(
             chunk_text=source_text,
             preceding_context="",
             bible=bible,
@@ -233,6 +235,7 @@ class ContextAwareDrafterAgent:
             polisher=polisher,
             **kwargs
         )
+        return ensure_images_preserved(source_text, drafted)
 
     def draft_chunked(
         self,
@@ -597,7 +600,7 @@ class ContextAwareDrafterAgent:
         **kwargs: Any
     ) -> str:
         self.last_usage = TokenUsage()
-        return self._draft_with_recursive_subdivision(
+        drafted = self._draft_with_recursive_subdivision(
             chunk_text=chunk_text,
             preceding_context=preceding_context,
             bible=bible,
@@ -612,3 +615,4 @@ class ContextAwareDrafterAgent:
             polisher=polisher,
             **kwargs
         )
+        return ensure_images_preserved(chunk_text, drafted)

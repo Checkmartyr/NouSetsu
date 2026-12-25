@@ -17,6 +17,7 @@ from nousetsu.skills.registry import SkillRegistry
 from nousetsu.utils.character_filter import filter_characters_for_scene
 from nousetsu.utils.diff_patcher import apply_search_replace_patches, is_patch_format
 from nousetsu.utils.glossary_filter import filter_glossary_for_scene
+from nousetsu.utils.image_preservation import ensure_images_preserved
 from nousetsu.utils.language import detect_language
 from nousetsu.utils.translation_fallback import (
     bisect_text,
@@ -527,7 +528,8 @@ class PolishingAgent:
                     if tail_lines:
                         prev_tail = "\n".join(tail_lines[-self.chunk_overlap_lines:] if self.chunk_overlap_lines else [])
             raw_polished = "\n\n".join([p.strip() for p in polished_parts if p and p.strip()])
-            return self._ensure_chapter_title_preserved(draft_text=draft_text, polished_text=raw_polished)
+            preserved = self._ensure_chapter_title_preserved(draft_text=draft_text, polished_text=raw_polished)
+            return ensure_images_preserved(draft_text, preserved)
 
         # 2. Chunked polishing if draft_chunks present
         if draft_chunks and len(draft_chunks) > 1:
@@ -545,7 +547,8 @@ class PolishingAgent:
                 iteration=iteration_val,
                 **polish_kwargs
             )
-            return self._ensure_chapter_title_preserved(draft_text=draft_text, polished_text=raw_polished)
+            preserved = self._ensure_chapter_title_preserved(draft_text=draft_text, polished_text=raw_polished)
+            return ensure_images_preserved(draft_text, preserved)
 
         # 3. Single text polishing with recursive subdivision
         raw_polished = self._polish_with_recursive_subdivision(
@@ -561,7 +564,8 @@ class PolishingAgent:
             procedural_graph=procedural_graph,
             **polish_kwargs
         )
-        return self._ensure_chapter_title_preserved(draft_text=draft_text, polished_text=raw_polished)
+        preserved = self._ensure_chapter_title_preserved(draft_text=draft_text, polished_text=raw_polished)
+        return ensure_images_preserved(draft_text, preserved)
 
     def polish_chunked(
         self,
@@ -686,4 +690,5 @@ class PolishingAgent:
         )
         if chunk_idx == 1:
             text = self._ensure_chapter_title_preserved(draft_text=chunk_draft, polished_text=text)
+        text = ensure_images_preserved(chunk_draft, text)
         return text

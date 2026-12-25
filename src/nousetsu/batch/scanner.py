@@ -230,7 +230,7 @@ class ChapterScanner:
         seen_chapter_nums: dict[int, Path] = {}
 
         for idx, (filename, src_file, st) in enumerate(sorted_entries, start=1):
-            ch_num = self.extract_chapter_num(src_file, idx)
+            ch_num = idx
 
             # Auto-align duplicate chapter numbers within the same directory scan
             if ch_num in seen_chapter_nums:

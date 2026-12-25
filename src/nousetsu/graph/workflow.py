@@ -25,6 +25,7 @@ from nousetsu.skills.registry import SkillRegistry
 from nousetsu.utils.character_filter import filter_characters_for_scene
 from nousetsu.utils.chunker import LineSemanticChunker
 from nousetsu.utils.genre import detect_genre
+from nousetsu.utils.image_preservation import ensure_images_preserved
 from nousetsu.utils.language import detect_language, is_genuine_language_regression
 from nousetsu.utils.rate_limiter import SlidingWindowRateLimiter, estimate_tokens
 
@@ -501,6 +502,8 @@ class NovelTranslationWorkflow:
             prompt_tracker=self.prompt_tracker
         )
 
+        draft = ensure_images_preserved(state.source_text, draft)
+
         draft_duration = round(time.time() - step_start, 2)
         chunk_count = len(source_chunks) if source_chunks else 1
         draft_usage = getattr(self.drafter, "last_usage", TokenUsage())
@@ -880,6 +883,9 @@ class NovelTranslationWorkflow:
                 )
                 polished = state.draft_text
 
+        polished = ensure_images_preserved(base_text, polished)
+        polished = ensure_images_preserved(state.source_text, polished)
+
         best_text = polished if is_initial_draft else (state.best_polished_text or polished)
 
         polish_duration = round(time.time() - step_start, 2)
@@ -956,6 +962,8 @@ class NovelTranslationWorkflow:
         ):
             final_text = state.draft_text
 
+        final_text = ensure_images_preserved(state.source_text, final_text)
+
         final_audit = state.best_audit or state.quality_audit
 
         chr_rag_hits = []
@@ -983,12 +991,13 @@ class NovelTranslationWorkflow:
                 logger.warning(f"RAG retrieval for chronicler failed: {e}")
                 chr_rag_hits = []
 
-        est_chronicle = min(estimate_tokens(final_text), 4000) + 400
+        est_chronicle = min(estimate_tokens(final_text), 12000) + 600
         summary = invoke_with_retry(
             self.chronicler.chronicle,
             chapter_num=state.chapter_num,
             chapter_title=f"Chapter {state.chapter_num}",
             translated_text=final_text,
+            source_text=state.source_text,
             genre=state.genre,
             source_lang=state.novel_bible.source_language,
             target_lang=state.novel_bible.target_language,
@@ -1010,6 +1019,11 @@ class NovelTranslationWorkflow:
 
         reconciled_chars = summary.reconciled_characters if (summary and summary.reconciled_characters) else []
         reconciled_terms = summary.reconciled_terms if (summary and summary.reconciled_terms) else []
+        reconciliation_completed = bool(
+            self.enable_post_polish_reconciliation
+            and summary is not None
+            and getattr(summary, "reconciliation_completed", False)
+        )
 
         chronicle_duration = round(time.time() - step_start, 2)
         chronicle_usage = getattr(self.chronicler, "last_usage", TokenUsage())
@@ -1084,7 +1098,9 @@ class NovelTranslationWorkflow:
                     title=f"Chapter {state.chapter_num}",
                     summary=summary,
                     final_text=final_text,
-                    state=state
+                    state=state,
+                    reconciled_characters=reconciled_chars,
+                    reconciled_terms=reconciled_terms,
                 )
             except Exception as e:
                 logger.warning(f"RAG auto-indexing failed for chapter {state.chapter_num}: {e}")
@@ -1101,7 +1117,8 @@ class NovelTranslationWorkflow:
             "subdivisions_count": total_subdivisions,
             "prompt_traces": self.prompt_tracker.traces if self.prompt_tracker else [],
             "reconciled_characters": reconciled_chars,
-            "reconciled_terms": reconciled_terms
+            "reconciled_terms": reconciled_terms,
+            "reconciliation_completed": reconciliation_completed
         }
 
     def _build_drafter_rag_query(self, state: TranslationState) -> str:
@@ -1183,7 +1200,9 @@ class NovelTranslationWorkflow:
         title: str,
         summary: ChapterSummary,
         final_text: str,
-        state: Optional[TranslationState] = None
+        state: Optional[TranslationState] = None,
+        reconciled_characters: Optional[List[Any]] = None,
+        reconciled_terms: Optional[List[Any]] = None,
     ) -> None:
         """Index completed chapter summary and scene chunks into HybridSearchEngine."""
         if not self.rag_engine:
@@ -1193,20 +1212,29 @@ class NovelTranslationWorkflow:
         folder_clean = folder or "default"
         docs: List[LoreDocument] = []
 
-        # Build bilingual entity alignment tags for FTS and embeddings
+        # Build bilingual entity alignment tags using scene-present characters and reconciled terms
         entity_tags = []
         meta: Dict[str, Any] = {}
         if state is not None:
-            for c in getattr(state, "active_characters", [])[:8]:
-                alias_str = f" ({', '.join(c.aliases)})" if getattr(c, "aliases", None) else ""
+            candidate_chars = list(reconciled_characters or []) + list(getattr(state, "active_characters", []) or [])
+            present_chars = filter_characters_for_scene(
+                characters=candidate_chars,
+                source_text=getattr(state, "source_text", ""),
+                target_text=final_text,
+                fallback_on_empty=True,
+                max_characters=12,
+            )
+            effective_terms = list(reconciled_terms) if reconciled_terms else list(getattr(state, "extracted_terms", []) or [])
+            for c in present_chars[:12]:
+                alias_str = f" ({', '.join(c.aliases[:3])})" if getattr(c, "aliases", None) else ""
                 entity_tags.append(f"{c.name}{alias_str}")
-            for t in getattr(state, "extracted_terms", [])[:12]:
+            for t in effective_terms[:12]:
                 if getattr(t, "source", None) and getattr(t, "target", None):
                     entity_tags.append(f"{t.source}:{t.target}")
-            meta["characters"] = [c.name for c in getattr(state, "active_characters", [])[:8]]
+            meta["characters"] = [c.name for c in present_chars[:12]]
             meta["terms"] = {
                 t.source: t.target
-                for t in getattr(state, "extracted_terms", [])[:12]
+                for t in effective_terms[:12]
                 if getattr(t, "source", None) and getattr(t, "target", None)
             }
 

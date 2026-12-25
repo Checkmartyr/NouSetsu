@@ -27,6 +27,7 @@ import {
 } from '../services/dashboardApi';
 import { UploadModal } from './UploadModal';
 import { ExportBookModal } from './ExportBookModal';
+import { ChapterContentRenderer } from './ChapterContentRenderer';
 import { getReadingBookmark, ReadingBookmark } from '../utils/readerStorage';
 import { useSessionState } from '../services/navigation';
 import { chapterSortOptions, normalizeChapterSort, sortDisplayChapters } from '../utils/chapterOrdering';
@@ -902,8 +903,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 <div className="px-4 py-2 bg-[#383330] text-xs font-mono text-[#dad2c1] uppercase tracking-wider border-b border-[#3f3a36]">
                   Raw Source Text
                 </div>
-                <div className="flex-1 p-6 overflow-y-auto font-mono text-[13px] leading-relaxed text-[#c9c0ad] whitespace-pre-wrap bg-[#24201d]">
-                  {chapterContent?.source_text || (
+                <div className="flex-1 p-6 overflow-y-auto font-mono text-[13px] leading-relaxed text-[#c9c0ad] bg-[#24201d]">
+                  {chapterContent?.source_text ? (
+                    <ChapterContentRenderer
+                      text={chapterContent.source_text}
+                      projectPath={activeProjectPath}
+                      folder={selectedChapter?.folder || chapterContent?.folder}
+                      variant="studio-raw"
+                    />
+                  ) : (
                     <span className="text-[#aea69c] italic">No source file found.</span>
                   )}
                 </div>
@@ -919,9 +927,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="flex-1 p-6 overflow-y-auto text-sm leading-relaxed text-[#dad2c1] whitespace-pre-wrap">
+                <div className="flex-1 p-6 overflow-y-auto text-sm leading-relaxed text-[#dad2c1]">
                   {chapterContent?.translated_text?.trim() ? (
-                    chapterContent.translated_text
+                    <ChapterContentRenderer
+                      text={chapterContent.translated_text}
+                      projectPath={activeProjectPath}
+                      folder={selectedChapter?.folder || chapterContent?.folder}
+                      variant="studio-translated"
+                    />
                   ) : (
                     <div className="h-full flex flex-col items-center justify-center text-[#aea69c] text-xs gap-2">
                       <Clock className="w-6 h-6 text-[#aea69c]" />

@@ -17,7 +17,7 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Tuple, Dict, Any
+from typing import Callable, List, Optional, Tuple, Dict, Any
 
 try:
     import pymupdf
@@ -36,11 +36,19 @@ from nousetsu.ebook.typography import wrap_thai_text, get_book_stylesheet
 from nousetsu.storage.repository import NovelRepository
 
 
-def _markdown_to_xhtml(md_text: str) -> str:
+def _markdown_to_xhtml(
+    md_text: str,
+    image_src_resolver: Optional[Callable[[str], Optional[str]]] = None,
+) -> str:
     """Convert clean markdown prose to valid XHTML tags for EPUB3 / HTML."""
     lines = md_text.split("\n")
     xhtml_parts: List[str] = []
     in_list = False
+
+    def _resolve_img_src(raw_src: str) -> Optional[str]:
+        if image_src_resolver is not None:
+            return image_src_resolver(raw_src)
+        return f"images/{Path(raw_src).name}"
 
     for line in lines:
         stripped = line.strip()
@@ -83,11 +91,13 @@ def _markdown_to_xhtml(md_text: str) -> str:
             img_m = re.match(r"!\[(.*?)\]\((.*?)\)", stripped)
             if img_m:
                 alt, src = img_m.groups()
-                src_filename = Path(src).name
-                xhtml_parts.append(
-                    f'<figure><img src="images/{src_filename}" alt="{html.escape(alt)}" />'
-                    f'<figcaption>{html.escape(alt)}</figcaption></figure>'
-                )
+                clean_src = src.strip().split(" ", 1)[0].strip("<>")
+                resolved_src = _resolve_img_src(clean_src)
+                if resolved_src:
+                    xhtml_parts.append(
+                        f'<figure><img src="{html.escape(resolved_src, quote=True)}" alt="{html.escape(alt)}" />'
+                        f'<figcaption>{html.escape(alt)}</figcaption></figure>'
+                    )
             else:
                 xhtml_parts.append(f"<p>{html.escape(stripped)}</p>")
         else:
@@ -104,6 +114,59 @@ def _markdown_to_xhtml(md_text: str) -> str:
         xhtml_parts.append("</ul>")
 
     return "\n".join(xhtml_parts)
+
+
+def _image_bytes_to_data_uri(filename: str, data: bytes) -> str:
+    """Convert raw image bytes to a base64 data URI for self-contained HTML/preview rendering."""
+    mime = mimetypes.guess_type(filename)[0] or "image/jpeg"
+    enc = base64.b64encode(data).decode("ascii")
+    return f"data:{mime};base64,{enc}"
+
+
+def _collect_available_images(
+    repo: NovelRepository,
+    out_dir: Path,
+    resolved_folder_name: str,
+) -> Tuple[Dict[str, bytes], List[Path]]:
+    """Collect image assets across project root `assets/`, volume assets, and raw_chapters/assets."""
+    cfg = repo.load_config()
+    base_raw_name = re.sub(r"_(th|trans|en|translated)$", "", resolved_folder_name, flags=re.IGNORECASE)
+
+    candidate_dirs: List[Path] = [
+        repo.root_dir / "assets",
+        out_dir.parent / base_raw_name / "assets",
+        out_dir / "assets",
+        cfg.get_raw_path(repo.root_dir) / "assets",
+        out_dir.parent / "raw_chapters" / "assets",
+    ]
+    if repo.root_dir.is_dir():
+        for child in sorted(repo.root_dir.iterdir(), key=lambda p: p.name):
+            if child.is_dir() and not child.name.startswith("."):
+                sub_assets = child / "assets"
+                if sub_assets.is_dir() and sub_assets not in candidate_dirs:
+                    candidate_dirs.append(sub_assets)
+
+    seen_dirs: List[Path] = []
+    available_images: Dict[str, bytes] = {}
+    img_exts = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif")
+
+    for d in candidate_dirs:
+        try:
+            d_resolved = d.resolve()
+        except Exception:
+            continue
+        if not d_resolved.is_dir() or d_resolved in seen_dirs:
+            continue
+        seen_dirs.append(d_resolved)
+        for img_file in d_resolved.iterdir():
+            if img_file.is_file() and img_file.suffix.lower() in img_exts:
+                if img_file.name not in available_images:
+                    try:
+                        available_images[img_file.name] = img_file.read_bytes()
+                    except Exception:
+                        pass
+
+    return available_images, seen_dirs
 
 
 class Epub3Writer:
@@ -375,14 +438,28 @@ class HtmlPrintWriter:
         for ch in metadata.chapters:
             toc_items.append(f'<li><a href="#ch-{ch.index}">{html.escape(ch.title)}</a></li>')
 
-        # Chapters HTML
+        # Chapters HTML (embed local images as data URIs for self-contained HTML)
         chapter_blocks = []
         for ch in metadata.chapters:
             content = ch.content_text
             if apply_thai_word_wrap and metadata.language.lower().startswith("th"):
                 content = wrap_thai_text(content)
 
-            body_html = _markdown_to_xhtml(content)
+            img_map: Dict[str, str] = {}
+            for img in ch.images:
+                iname = img.get("name")
+                idata = img.get("data")
+                if iname and isinstance(idata, bytes):
+                    img_map[iname] = _image_bytes_to_data_uri(iname, idata)
+
+            def _html_img_resolver(raw_src: str, _map: Dict[str, str] = img_map) -> Optional[str]:
+                lower = raw_src.lower()
+                if lower.startswith(("http://", "https://", "data:image/")):
+                    return raw_src
+                fname = Path(raw_src).name
+                return _map.get(fname, f"images/{fname}")
+
+            body_html = _markdown_to_xhtml(content, image_src_resolver=_html_img_resolver)
             chapter_blocks.append(f"""<section id="ch-{ch.index}" class="chapter-section">
   <h2 class="chapter-title">{html.escape(ch.title)}</h2>
 {body_html}
@@ -688,24 +765,21 @@ def preview_project_ebook(
     if not md_files:
         raise ValueError(f"No translated markdown chapters found in {out_dir}")
 
-    # Inspect cover image
+    # Inspect cover image and available chapter illustrations across all asset folders
+    available_images, asset_dirs = _collect_available_images(repo, out_dir, resolved_folder_name)
     cover_base64: Optional[str] = None
     has_cover = False
-    base_raw_name = re.sub(r'_(th|trans)$', '', resolved_folder_name)
-    assets_dir = out_dir.parent / base_raw_name / "assets" if (out_dir.parent / base_raw_name / "assets").exists() else out_dir.parent / "raw_chapters" / "assets"
-    for cand_name in ["cover.jpg", "cover.png", "cover.jpeg"]:
-        p_cand = out_dir.parent / cand_name
-        if p_cand.exists():
-            mime = "image/png" if p_cand.suffix.lower() == ".png" else "image/jpeg"
-            cover_base64 = f"data:{mime};base64,{base64.b64encode(p_cand.read_bytes()).decode('ascii')}"
-            has_cover = True
-            break
-        if assets_dir.exists() and (assets_dir / cand_name).exists():
-            p_cand = assets_dir / cand_name
-            mime = "image/png" if p_cand.suffix.lower() == ".png" else "image/jpeg"
-            cover_base64 = f"data:{mime};base64,{base64.b64encode(p_cand.read_bytes()).decode('ascii')}"
-            has_cover = True
-            break
+    if options.include_images:
+        for cand_name in ["cover.jpg", "cover.png", "cover.jpeg", "cover.webp"]:
+            if cand_name in available_images:
+                cover_base64 = _image_bytes_to_data_uri(cand_name, available_images[cand_name])
+                has_cover = True
+                break
+            p_cand = out_dir.parent / cand_name
+            if p_cand.exists():
+                cover_base64 = _image_bytes_to_data_uri(cand_name, p_cand.read_bytes())
+                has_cover = True
+                break
 
     toc: List[EbookPreviewChapterItem] = []
     chapter_mds: Dict[int, Tuple[str, str]] = {}
@@ -749,7 +823,18 @@ def preview_project_ebook(
     if options.apply_thai_word_wrap and language.lower().startswith("th"):
         proc_md = wrap_thai_text(proc_md)
 
-    sample_xhtml = _markdown_to_xhtml(proc_md)
+    def _preview_img_resolver(raw_src: str) -> Optional[str]:
+        if not options.include_images:
+            return None
+        lower = raw_src.lower()
+        if lower.startswith(("http://", "https://", "data:image/")):
+            return raw_src
+        fname = Path(raw_src).name
+        if fname in available_images:
+            return _image_bytes_to_data_uri(fname, available_images[fname])
+        return None
+
+    sample_xhtml = _markdown_to_xhtml(proc_md, image_src_resolver=_preview_img_resolver)
 
     return EbookPreviewResult(
         title=title,
@@ -797,30 +882,22 @@ def compile_project_to_ebook(
     chapters: List[EbookChapter] = []
     selected_indices = set(options.chapter_indices) if options.chapter_indices else None
 
-    # Load chapter illustrations if an assets directory exists
-    base_raw_name = re.sub(r'_(th|trans)$', '', resolved_folder_name)
-    assets_dir = out_dir.parent / base_raw_name / "assets" if (out_dir.parent / base_raw_name / "assets").exists() else out_dir.parent / "raw_chapters" / "assets"
-    available_images: Dict[str, bytes] = {}
-    if assets_dir.exists():
-        for img_file in assets_dir.iterdir():
-            if img_file.is_file() and img_file.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
-                try:
-                    available_images[img_file.name] = img_file.read_bytes()
-                except Exception:
-                    pass
+    # Load chapter illustrations across project root `assets/`, volume assets, and raw_chapters/assets
+    available_images, _ = _collect_available_images(repo, out_dir, resolved_folder_name) if options.include_images else ({}, [])
 
     # Extract cover image if present in assets or project
     cover_bytes: Optional[bytes] = None
     cover_ext: str = "jpg"
-    for cand_name in ["cover.jpg", "cover.png", "cover.jpeg"]:
-        if (out_dir.parent / cand_name).exists():
-            cover_bytes = (out_dir.parent / cand_name).read_bytes()
-            cover_ext = Path(cand_name).suffix.lstrip(".")
-            break
-        if assets_dir.exists() and (assets_dir / cand_name).exists():
-            cover_bytes = (assets_dir / cand_name).read_bytes()
-            cover_ext = Path(cand_name).suffix.lstrip(".")
-            break
+    if options.include_images:
+        for cand_name in ["cover.jpg", "cover.png", "cover.jpeg", "cover.webp"]:
+            if cand_name in available_images:
+                cover_bytes = available_images[cand_name]
+                cover_ext = Path(cand_name).suffix.lstrip(".")
+                break
+            if (out_dir.parent / cand_name).exists():
+                cover_bytes = (out_dir.parent / cand_name).read_bytes()
+                cover_ext = Path(cand_name).suffix.lstrip(".")
+                break
 
     for idx, f in enumerate(md_files, start=1):
         # Extract numeric chapter from filename or sequence index

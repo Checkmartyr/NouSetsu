@@ -19,6 +19,7 @@ import { ChapterItem, ChapterContent } from '../types/dashboard';
 import { fetchChapters, fetchChapterContent } from '../services/dashboardApi';
 import { useSessionState } from '../services/navigation';
 import { Pagination } from './Pagination';
+import { ChapterContentRenderer, countChapterWords } from './ChapterContentRenderer';
 import { chapterSortOptions, chapterTitle, normalizeChapterSort, sortDisplayChapters, sortStoryChapters } from '../utils/chapterOrdering';
 import {
   getReadingBookmark,
@@ -403,7 +404,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 return (
                   <option key={`${c.folder || ''}::${c.chapter_num}`} value={`${c.folder || ''}::${c.chapter_num}`}>
                     {c.folder ? `${c.folder} > ` : ''}
-                    {c.output_file_name || (c.file_name ? c.file_name.replace(/\.[^/.]+$/, '.md') : `${c.title}.md`)}
+                    Chapter {c.chapter_num}: {chapterTitle(c)}
                     {c.is_completed ? ' ✓' : ''}
                     {isBookmarked ? ' 🔖 (Saved)' : ''}
                   </option>
@@ -565,9 +566,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <p className="text-center py-20 opacity-70">{activeProjectPath ? 'No chapters found in this project.' : 'Select a project to read.'}</p>
             ) : (content?.has_translated || Boolean(content?.translated_text?.trim())) ? (
               <article className="prose max-w-none">
-                <div className={`font-serif whitespace-pre-wrap ${fontClasses[fontSize]}`}>
-                  {content?.translated_text}
-                </div>
+                <ChapterContentRenderer
+                  text={content?.translated_text || ''}
+                  projectPath={activeProjectPath}
+                  folder={currentFolder}
+                  variant="reader"
+                  className={`font-serif ${fontClasses[fontSize]}`}
+                />
               </article>
             ) : (
               <div className="text-center py-20 space-y-4">
@@ -591,8 +596,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <div className={`text-xs font-semibold uppercase tracking-wider mb-4 ${curTheme.subtext}`}>
               Original Source Text (Ch.{currentChapterNum})
             </div>
-            <div className="font-mono text-xs leading-relaxed whitespace-pre-wrap opacity-80 select-text">
-              {content?.source_text || 'No source text available.'}
+            <div className="font-mono text-xs leading-relaxed opacity-80 select-text">
+              {content?.source_text ? (
+                <ChapterContentRenderer
+                  text={content.source_text}
+                  projectPath={activeProjectPath}
+                  folder={currentFolder}
+                  variant="reader-raw"
+                />
+              ) : (
+                'No source text available.'
+              )}
             </div>
           </div>
         )}
@@ -624,7 +638,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       <div className={`px-6 py-3 border-t flex items-center justify-between text-xs ${curTheme.header} ${curTheme.subtext}`}>
         <div>
           {content?.translated_text ? (
-            <span>{content.translated_text.split(/\s+/).length} words</span>
+            <span>{countChapterWords(content.translated_text)} words</span>
           ) : null}
         </div>
         <div className="flex items-center gap-4">

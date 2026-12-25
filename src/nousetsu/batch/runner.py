@@ -475,20 +475,30 @@ class BatchRunner:
             # Update persistent memory across chapters (scoped to current folder)
             task_folder = task.folder or Path(task.source_file).parent.name
             if self.auto_update_bible:
-                chars_to_save = final_state.reconciled_characters or final_state.extracted_characters
-                terms_to_save = final_state.reconciled_terms or final_state.extracted_terms
+                reconciled_done = bool(
+                    getattr(final_state, "reconciliation_completed", False)
+                    or (
+                        final_state.new_chapter_summary is not None
+                        and getattr(final_state.new_chapter_summary, "reconciliation_completed", False)
+                    )
+                )
                 self.repo.update_bible_memory(
-                    new_characters=chars_to_save,
-                    new_terms=terms_to_save,
+                    provisional_characters=final_state.extracted_characters,
+                    provisional_terms=final_state.extracted_terms,
+                    reconciled_characters=final_state.reconciled_characters,
+                    reconciled_terms=final_state.reconciled_terms,
+                    reconciliation_completed=reconciled_done,
                     summary=final_state.new_chapter_summary,
-                    folder=task_folder
+                    folder=task_folder,
+                    chapter_num=task.chapter_num,
                 )
             elif final_state.new_chapter_summary:
                 self.repo.update_bible_memory(
                     new_characters=[],
                     new_terms=[],
                     summary=final_state.new_chapter_summary,
-                    folder=task_folder
+                    folder=task_folder,
+                    chapter_num=task.chapter_num,
                 )
 
             # Save chapter metadata and checkpoint
@@ -753,7 +763,11 @@ class BatchRunner:
             ch_sum = getattr(final_state, "new_chapter_summary", None)
             if ch_sum and getattr(ch_sum, "arc_update", None):
                 arc_up = ch_sum.arc_update
-                if isinstance(arc_up, dict) and (arc_up.get("arc_completed") is True or str(arc_up.get("status", "")).lower() == "completed"):
+                if isinstance(arc_up, dict) and (
+                    arc_up.get("is_completed") is True
+                    or arc_up.get("arc_completed") is True
+                    or str(arc_up.get("status", "")).lower() == "completed"
+                ):
                     is_arc_trigger = True
 
         is_interval_trigger = False

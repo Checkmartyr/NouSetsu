@@ -70,6 +70,7 @@ class EbookExportOptions(BaseModel):
     title: Optional[str] = None
     author: Optional[str] = None
     language: str = "th"
+    include_images: bool = True
     include_bible_appendix: bool = True
     apply_thai_word_wrap: bool = True
     font_family: Optional[str] = Field("Sarabun", description="Font family: 'Sarabun', 'Prompt', 'Kanit', 'Noto Serif Thai', 'Chakra Petch'")

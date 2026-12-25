@@ -91,4 +91,18 @@ CRITIC_SKILLS: List[AgentSkill] = [
         priority=88,
         source="builtin"
     ),
+    AgentSkill(
+        name="image_preservation_auditor",
+        agent="critic",
+        title="Embedded Image & Illustration Integrity Auditor",
+        description="Verifies that all source Markdown/HTML image tags and URLs remain intact without triggering false language-regression penalties.",
+        content="""### Embedded Image Audit Directives:
+- Check that every Markdown image tag (`![alt](path_or_url)`) and HTML `<img>` tag present in the source text is preserved in the draft with the exact same path/URL.
+- Flag dropped images or corrupted paths (e.g., translated `assets/` directory names) as fidelity warnings so the Polisher can fix them.
+- NEVER flag untranslated image paths, filenames, or technical alt attributes as language regression or untranslated prose.""",
+        languages=["all"],
+        genres=["all"],
+        priority=108,
+        source="builtin"
+    ),
 ]

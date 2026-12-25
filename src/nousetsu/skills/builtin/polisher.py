@@ -106,4 +106,17 @@ POLISHER_SKILLS: List[AgentSkill] = [
         priority=85,
         source="builtin"
     ),
+    AgentSkill(
+        name="polisher_image_preservation",
+        agent="polisher",
+        title="Embedded Illustration & Markdown Image Preservation",
+        description="Ensures Markdown and HTML image tags and their exact paths/URLs are preserved untouched during stylistic polishing.",
+        content="""### Embedded Image Preservation Directives:
+- Retain every Markdown image tag (`![alt](path_or_url)`) and HTML `<img>` tag present in the draft in its exact narrative position.
+- NEVER strip image lines while tightening prose, and NEVER alter the file path or URL inside `(...)` (or `src="..."`).""",
+        languages=["all"],
+        genres=["all"],
+        priority=113,
+        source="builtin"
+    ),
 ]

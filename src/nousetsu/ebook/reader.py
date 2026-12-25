@@ -61,8 +61,8 @@ def _clean_html_to_markdown(html_content: str) -> Tuple[str, Optional[str], List
     # Replace <img src="..." /> with markdown image syntax ![img](assets/...)
     def _img_sub(match: re.Match) -> str:
         src_match = re.search(r'src=["\']([^"\']+)["\']', match.group(0), re.IGNORECASE)
-        alt_match = re.search(r'alt=["\']([^"\']+)["\']', match.group(0), re.IGNORECASE)
-        alt = alt_match.group(1) if alt_match else "illustration"
+        alt_match = re.search(r'alt=["\']([^"\']*)["\']', match.group(0), re.IGNORECASE)
+        alt = (alt_match.group(1).strip() if alt_match and alt_match.group(1).strip() else "illustration")
         if src_match:
             src = src_match.group(1)
             img_filename = Path(src).name
@@ -71,6 +71,19 @@ def _clean_html_to_markdown(html_content: str) -> Tuple[str, Optional[str], List
         return ""
 
     text = re.sub(r"<img[^>]+>", _img_sub, text, flags=re.IGNORECASE)
+
+    # Also support SVG-wrapped light novel illustrations: <image xlink:href="..." /> or <image href="..." />
+    def _svg_image_sub(match: re.Match) -> str:
+        href_match = re.search(r'(?:xlink:href|href)=["\']([^"\']+)["\']', match.group(0), re.IGNORECASE)
+        if href_match:
+            src = href_match.group(1)
+            img_filename = Path(src).name
+            if img_filename:
+                images.append(src)
+                return f"\n\n![illustration](assets/{img_filename})\n\n"
+        return ""
+
+    text = re.sub(r"<image\b[^>]+>", _svg_image_sub, text, flags=re.IGNORECASE)
 
     # Convert block elements to clean markdown line breaks
     text = re.sub(r"<(?:p|div|section|article)[^>]*>", "\n\n", text, flags=re.IGNORECASE)
