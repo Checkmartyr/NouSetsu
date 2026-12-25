@@ -30,6 +30,7 @@ node_modules/
 .agents/private/
 .agents/skills/
 .api-port
+setup.json
 docs/promo/
 
 # Rust / Tauri build artifacts
@@ -46,3 +47,5 @@ audit-results/settings-repair/test-tmp/
 update-feed/
 branding/
 audit-results/
+output/imagegen/
+output/

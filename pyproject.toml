@@ -24,6 +24,7 @@ classifiers = [
 ]
 dependencies = [
     "deep-translator>=1.11.4",
+    "dotenv>=0.9.9",
     "fastapi>=0.115.0",
     "langchain>=1.4.0",
     "langchain-google-genai>=2.0.0",
